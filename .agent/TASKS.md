@@ -76,7 +76,7 @@ shallow review on `lib/pool.ts` is how money goes missing.
 | B6     | backend  | Reconcile + lock + resolve + payouts | B5         | [ ]  |
 | B7     | backend  | Disputes + void/refund               | B6         | [ ]  |
 | B8     | backend  | Leaderboard + history                | B6         | [ ]  |
-| F1     | frontend | Design system + app shell            | T0         | [ ]  |
+| F1     | frontend | Design system + app shell            | T0         | [x]  |
 | F2     | frontend | Auth + room screens                  | F1         | [ ]  |
 | F3     | frontend | Bet detail screen                    | F1         | [ ]  |
 | F4     | frontend | Place-bet flow + UPI + odds preview  | F3         | [ ]  |

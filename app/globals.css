@@ -2,129 +2,167 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
+/*
+ * JW Bets — slate and chalk. See docs/DESIGN.md before changing anything here.
+ *
+ * The app is a slate behind a bar. Provisional money is chalked up; real money is
+ * struck solid. That single idea is the whole design system:
+ *
+ *   dashed edge + chalk + `~`  =  not true yet
+ *   solid + bone/brass         =  true
+ *
+ * Dark-only, deliberately. A slate has one side, and this is used one-handed in a
+ * pub at night. There is no light theme to maintain.
+ */
+
 @custom-variant dark (&:is(.dark *));
 
+@theme {
+  /* --- The board ------------------------------------------------------- */
+  /* Warm dark grey-green. Deliberately not #0A0A0A — that's every sportsbook. */
+  --color-board: #171b1c;
+  --color-panel: #1f2426;
+  --color-panel-high: #262d30;
+  --color-rule: #2c3235;
+  --color-rule-strong: #3d4548;
+
+  /* --- The two ways to write a number ---------------------------------- */
+  --color-chalk: #9aa5a8; /* provisional. dusty, soft, wipeable */
+  --color-chalk-dim: #838f92; /* labels, captions, the quiet stuff */
+  --color-bone: #f1ede3; /* written properly. primary text */
+
+  /*
+   * --- Semantic. Each has exactly one job ------------------------------
+   *
+   * Every one of these clears WCAG AA (4.5:1) for small text against BOTH
+   * --color-board and --color-panel — checked, not eyeballed. That constraint is
+   * why sindoor and ember sit lighter than their names suggest: a deeper vermilion
+   * reads beautifully and is unreadable at 11px on this board, and the figures it
+   * carries ("you owe ₹2,000", a P&L in the red) are the ones people must read.
+   *
+   * They're also separated by HUE, not just lightness — brass 38°, ember 24°,
+   * sindoor 3° — because "routine, waiting on someone" and "frozen, disputed" must
+   * never be confused at a glance.
+   */
+  --color-brass: #be9a5c; /* THE number: final odds, your payout. Sparingly. */
+  --color-sindoor: #e8605a; /* outstanding, disputed, void. The red dot. */
+  --color-moss: #7a9161; /* confirmed, settled, paid */
+  --color-ember: #d97b3c; /* held — waiting on a person, routinely */
+
+  /* --- Type: the board shouts, the voice explains, the ledger records --- */
+  --font-display: var(--font-big-shoulders), "Arial Narrow", sans-serif;
+  --font-sans: var(--font-instrument-sans), system-ui, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, monospace;
+
+  --radius: 0.5rem;
+}
+
+/*
+ * shadcn's tokens, pointed at the palette above so its primitives inherit the
+ * board for free. Don't restyle shadcn components one by one — retheme here.
+ */
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-sans);
-  --font-mono: var(--font-geist-mono);
-  --font-heading: var(--font-sans);
-  --color-sidebar-ring: var(--sidebar-ring);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar: var(--sidebar);
-  --color-chart-5: var(--chart-5);
-  --color-chart-4: var(--chart-4);
-  --color-chart-3: var(--chart-3);
-  --color-chart-2: var(--chart-2);
-  --color-chart-1: var(--chart-1);
-  --color-ring: var(--ring);
-  --color-input: var(--input);
-  --color-border: var(--border);
-  --color-destructive: var(--destructive);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-accent: var(--accent);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-muted: var(--muted);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-secondary: var(--secondary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-primary: var(--primary);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-popover: var(--popover);
-  --color-card-foreground: var(--card-foreground);
-  --color-card: var(--card);
+  --color-background: var(--color-board);
+  --color-foreground: var(--color-bone);
+  --color-card: var(--color-panel);
+  --color-card-foreground: var(--color-bone);
+  --color-popover: var(--color-panel-high);
+  --color-popover-foreground: var(--color-bone);
+  --color-primary: var(--color-bone);
+  --color-primary-foreground: var(--color-board);
+  --color-secondary: var(--color-panel-high);
+  --color-secondary-foreground: var(--color-bone);
+  --color-muted: var(--color-panel-high);
+  --color-muted-foreground: var(--color-chalk-dim);
+  --color-accent: var(--color-panel-high);
+  --color-accent-foreground: var(--color-bone);
+  --color-destructive: var(--color-sindoor);
+  --color-destructive-foreground: var(--color-bone);
+  --color-border: var(--color-rule);
+  --color-input: var(--color-rule-strong);
+  --color-ring: var(--color-brass);
+
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
-}
-
-:root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
-}
-
-.dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
 }
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border;
   }
-  body {
-    @apply bg-background text-foreground;
-  }
+
   html {
     @apply font-sans;
+    /* The board is the page. No white flash between routes. */
+    background-color: var(--color-board);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    @apply bg-board text-bone;
+  }
+
+  /* Every figure in this app is tabular. Columns line up or the ledger is a lie. */
+  .font-mono {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+
+  /* Visible, and on the board's terms — not the browser's blue. */
+  :focus-visible {
+    @apply outline-brass outline-2 outline-offset-2;
+  }
+}
+
+@layer utilities {
+  /*
+   * Chalk dust. The one poetic touch in the system: a provisional number is very
+   * slightly out of focus, the way chalk never has a hard edge. It reads as
+   * "soft" before you've consciously registered why.
+   */
+  .chalk-dust {
+    text-shadow: 0 0 10px color-mix(in oklab, var(--color-chalk) 30%, transparent);
+  }
+
+  /*
+   * THE SIGNATURE. A dashed rule under anything that isn't true yet.
+   * Not a border-bottom: an inline background so it hugs the glyphs and survives
+   * wrapping.
+   */
+  .rule-dashed {
+    background-image: repeating-linear-gradient(
+      to right,
+      color-mix(in oklab, var(--color-chalk) 70%, transparent) 0 3px,
+      transparent 3px 6px
+    );
+    background-repeat: repeat-x;
+    background-position: 0 100%;
+    background-size: 100% 1px;
+    padding-bottom: 0.14em;
+  }
+
+  /* Its opposite. Used only where a final figure sits directly under a chalk one
+     and the contrast has to be explicit — otherwise "true" needs no decoration. */
+  .rule-solid {
+    background-image: linear-gradient(
+      to right,
+      color-mix(in oklab, var(--color-brass) 85%, transparent) 0 100%
+    );
+    background-repeat: repeat-x;
+    background-position: 0 100%;
+    background-size: 100% 1.5px;
+    padding-bottom: 0.14em;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }
