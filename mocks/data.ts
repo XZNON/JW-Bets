@@ -1,4 +1,24 @@
-import type { BetSummary, RoomDetail, RoomMember, RoomSummary, UserRef } from "@/types/api";
+import {
+  computeOdds,
+  computePayouts,
+  FINAL_STATUSES,
+  INDICATIVE_STATUSES,
+  type PoolContribution,
+  type PoolOutcome,
+} from "@/lib/pool";
+import type {
+  BetDetail,
+  BetSummary,
+  ContribStatus,
+  Dispute,
+  Outcome,
+  Payout,
+  Position,
+  RoomDetail,
+  RoomMember,
+  RoomSummary,
+  UserRef,
+} from "@/types/api";
 
 /**
  * Fixtures shaped exactly like `docs/API.md`'s JSON. Deleted at I1 — nothing here
@@ -195,15 +215,18 @@ export const BETS: Record<string, BetSummary[]> = {
       status: "OPEN",
       creator: DAVE,
       outcomeCount: 4,
-      bettorCount: 11,
-      poolPaise: "4500000",
+      // Kept in lockstep with clx0bet00001's BET_SEEDS entry below — same numbers,
+      // computed the same way (lib/pool.ts), so tapping through from this row
+      // never lands on a screen with a different pool than the one you just read.
+      bettorCount: 6,
+      poolPaise: "2750000",
       provisional: true,
       opensAt: at(-2 * DAY),
       closesAt: at(38 * HOUR),
       reconcileBy: at(48 * HOUR),
       eventAt: at(4 * DAY),
       myOutstandingPaise: "200000",
-      myStakePaise: "700000",
+      myStakePaise: "800000",
     },
     {
       id: "clx0bet00002",
@@ -213,8 +236,8 @@ export const BETS: Record<string, BetSummary[]> = {
       status: "OPEN",
       creator: SAM,
       outcomeCount: 2,
-      bettorCount: 14,
-      poolPaise: "2800000",
+      bettorCount: 5,
+      poolPaise: "1800000",
       provisional: true,
       opensAt: at(-6 * DAY),
       closesAt: at(45 * MINUTE),
@@ -231,7 +254,7 @@ export const BETS: Record<string, BetSummary[]> = {
       status: "CLOSED",
       creator: DAVE,
       outcomeCount: 6,
-      bettorCount: 9,
+      bettorCount: 6,
       poolPaise: "1650000",
       provisional: true,
       opensAt: at(-4 * DAY),
@@ -248,8 +271,8 @@ export const BETS: Record<string, BetSummary[]> = {
       status: "LOCKED",
       creator: PRIYA,
       outcomeCount: 3,
-      bettorCount: 8,
-      poolPaise: "3800000",
+      bettorCount: 6,
+      poolPaise: "3000000",
       // Locked: computed from CONFIRMED money, stored, never recomputed. Ink.
       provisional: false,
       opensAt: at(-12 * DAY),
@@ -266,8 +289,8 @@ export const BETS: Record<string, BetSummary[]> = {
       status: "DISPUTED",
       creator: SAM,
       outcomeCount: 2,
-      bettorCount: 13,
-      poolPaise: "5200000",
+      bettorCount: 5,
+      poolPaise: "4400000",
       provisional: false,
       opensAt: at(-20 * DAY),
       closesAt: at(-9 * DAY),
@@ -283,7 +306,7 @@ export const BETS: Record<string, BetSummary[]> = {
       status: "SETTLED",
       creator: DAVE,
       outcomeCount: 3,
-      bettorCount: 10,
+      bettorCount: 6,
       poolPaise: "2400000",
       provisional: false,
       opensAt: at(-30 * DAY),
@@ -300,7 +323,7 @@ export const BETS: Record<string, BetSummary[]> = {
       status: "VOID",
       creator: MEERA,
       outcomeCount: 3,
-      bettorCount: 6,
+      bettorCount: 4,
       poolPaise: "900000",
       provisional: false,
       opensAt: at(-40 * DAY),
@@ -309,6 +332,23 @@ export const BETS: Record<string, BetSummary[]> = {
       eventAt: at(-31 * DAY),
       myOutstandingPaise: "0",
       myStakePaise: "150000",
+    },
+    {
+      id: "clx0bet00099",
+      roomSlug: "euros-2028",
+      title: "Will it rain at Priya’s wedding?",
+      status: "DRAFT",
+      creator: DAVE,
+      outcomeCount: 2,
+      bettorCount: 0,
+      poolPaise: "0",
+      provisional: true,
+      opensAt: at(2 * DAY),
+      closesAt: at(9 * DAY),
+      reconcileBy: at(10 * DAY),
+      eventAt: at(10 * DAY),
+      myOutstandingPaise: null,
+      myStakePaise: null,
     },
   ],
   random: [
@@ -319,7 +359,7 @@ export const BETS: Record<string, BetSummary[]> = {
       status: "OPEN",
       creator: MEERA,
       outcomeCount: 2,
-      bettorCount: 5,
+      bettorCount: 4,
       poolPaise: "125000",
       provisional: true,
       opensAt: at(-1 * DAY),
@@ -336,7 +376,7 @@ export const BETS: Record<string, BetSummary[]> = {
       status: "RESOLVED",
       creator: SAM,
       outcomeCount: 2,
-      bettorCount: 7,
+      bettorCount: 5,
       poolPaise: "350000",
       // RESOLVED is provisional: a winner exists, but the dispute window is open.
       provisional: true,
@@ -351,3 +391,795 @@ export const BETS: Record<string, BetSummary[]> = {
   // Present and empty. A room with no bets should invite you to put one up.
   office: [],
 };
+
+/* -------------------------------------------------------------------------- */
+/* Bet detail — F3                                                             */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * A raw money transfer, before it's grouped into a `Position`. Deliberately not
+ * the wire `Contribution` shape — `outcome` is an index into the seed's own
+ * `outcomeLabels`, which is easier to author by hand than a synthesized id.
+ */
+interface ContribSeed {
+  id: string;
+  user: UserRef;
+  outcome: number;
+  amountPaise: bigint;
+  status: ContribStatus;
+  placedAt: string;
+  sentAt?: string | null;
+  confirmedAt?: string | null;
+  voidedAt?: string | null;
+}
+
+interface BetSeed {
+  id: string;
+  roomSlug: string;
+  title: string;
+  description: string | null;
+  resolutionCriteria: string;
+  creator: UserRef;
+  status: BetDetail["status"];
+  /**
+   * Mirrors the precedent already set by `BETS` above: `true` for
+   * DRAFT/OPEN/CLOSED/RESOLVED, `false` for LOCKED/DISPUTED/SETTLED/VOID. Passed
+   * explicitly rather than derived, because RESOLVED's `true` doesn't follow from
+   * "LOCKED or later" alone — it needs the dispute-window reasoning spelled out at
+   * the call site, same as the comment on `clx0bet00011` above.
+   */
+  provisional: boolean;
+  upiId: string;
+  upiQrUrl: string | null;
+  rakeEnabled: boolean;
+  rakeBps: number;
+  opensAt: string;
+  closesAt: string;
+  reconcileBy: string;
+  eventAt: string | null;
+  lockedAt: string | null;
+  resolvedAt: string | null;
+  disputeWindowEndsAt: string | null;
+  voidedAt: string | null;
+  voidReason: string | null;
+  outcomeLabels: string[];
+  winningOutcomeLabel: string | null;
+  contributions: ContribSeed[];
+  disputes: Dispute[];
+  /** Only set once resolved — real payouts are computed, never authored by hand. */
+  generatePayouts: boolean;
+  /**
+   * A manual void with no winner to compute against (a match called off, say) —
+   * `lib/pool.ts`'s `computePayouts` needs a `winningOutcomeId` even for its own
+   * "nobody backed the winner" VOID branch, and there isn't one here. Refunds
+   * face value of every CONFIRMED contribution instead. Never both this and
+   * `generatePayouts` on the same seed.
+   */
+  refundAll?: boolean;
+  payoutStatuses?: Record<string, PayoutRow["status"]>;
+  canPlaceBet: boolean;
+  canDispute: boolean;
+  isRoomAdmin: boolean;
+}
+
+type PayoutRow = { userId: string; status: Payout["status"] };
+
+/**
+ * The only place a bet-detail fixture's numbers get computed. Pool totals, odds,
+ * positions and (where applicable) payouts all run through the same pure math
+ * `lib/pool.ts` gives the real backend — so a fixture can't drift from the
+ * invariants `mocks/data.test.ts` checks, because there's no second, hand-typed
+ * copy of the arithmetic to drift from. See CLAUDE.md: "A screen reviewed against
+ * fixture odds that don't equal distributable / outcomePool is a screen reviewed
+ * against a lie."
+ */
+function buildBetDetail(seed: BetSeed): Omit<BetDetail, "serverTime"> {
+  const outcomeDefs: PoolOutcome[] = seed.outcomeLabels.map((label, i) => ({
+    id: `${seed.id}-out-${i}`,
+    label,
+  }));
+
+  const poolContribs: PoolContribution[] = seed.contributions.map((c) => ({
+    userId: c.user.id,
+    outcomeId: `${seed.id}-out-${c.outcome}`,
+    amountPaise: c.amountPaise,
+    status: c.status,
+  }));
+
+  const includeStatuses = seed.provisional ? INDICATIVE_STATUSES : FINAL_STATUSES;
+  const odds = computeOdds(poolContribs, outcomeDefs, {
+    rakeBps: seed.rakeEnabled ? seed.rakeBps : 0,
+    includeStatuses,
+  });
+
+  // Group raw transfers into positions — one per (user, outcome), never one per
+  // transfer. `totalPaise` / `confirmedPaise` count PENDING+SENT+CONFIRMED /
+  // CONFIRMED-only respectively, independent of the bet's `provisional` flag:
+  // that's a property of the position, not of when the pool was last computed.
+  const positions = new Map<string, Position>();
+  for (const c of seed.contributions) {
+    const key = `${c.user.id}:${c.outcome}`;
+    let pos = positions.get(key);
+    if (!pos) {
+      pos = {
+        id: `${seed.id}-pos-${key}`,
+        user: c.user,
+        outcomeId: `${seed.id}-out-${c.outcome}`,
+        totalPaise: "0",
+        confirmedPaise: "0",
+        outstandingPaise: "0",
+        contributions: [],
+      };
+      positions.set(key, pos);
+    }
+    pos.contributions.push({
+      id: c.id,
+      amountPaise: c.amountPaise.toString(),
+      status: c.status,
+      placedAt: c.placedAt,
+      sentAt: c.sentAt ?? null,
+      confirmedAt: c.confirmedAt ?? null,
+      voidedAt: c.voidedAt ?? null,
+    });
+  }
+  for (const pos of positions.values()) {
+    let total = 0n;
+    let confirmed = 0n;
+    for (const contrib of pos.contributions) {
+      const amt = BigInt(contrib.amountPaise);
+      if (contrib.status !== "VOID") total += amt;
+      if (contrib.status === "CONFIRMED") confirmed += amt;
+    }
+    pos.totalPaise = total.toString();
+    pos.confirmedPaise = confirmed.toString();
+    pos.outstandingPaise = (total - confirmed).toString();
+  }
+
+  const outcomes: Outcome[] = outcomeDefs.map((def, i) => {
+    const computed = odds.outcomes.find((o) => o.outcomeId === def.id)!;
+    return {
+      id: def.id,
+      label: seed.outcomeLabels[i],
+      sortOrder: i,
+      poolPaise: computed.poolPaise.toString(),
+      bettorCount: computed.bettorCount,
+      odds: computed.odds,
+      isWinner: seed.winningOutcomeLabel === def.label,
+      positions: [...positions.values()]
+        .filter((p) => p.outcomeId === def.id)
+        .sort((a, b) => (a.user.name < b.user.name ? -1 : 1)),
+    };
+  });
+
+  const myPositions = [...positions.values()].filter((p) => p.user.id === CURRENT_USER.id);
+  const myOutstandingTotal = myPositions.reduce((sum, p) => sum + BigInt(p.outstandingPaise), 0n);
+  const myOutstandingPaise = myPositions.length === 0 ? null : myOutstandingTotal.toString();
+
+  // "At current odds": for each of the caller's positions, what their stake on
+  // that outcome is worth if the pool stopped moving right now. Summed across a
+  // hedge — the schema allows backing two outcomes, and this is the only sum
+  // that makes the field a single scalar rather than one per outcome.
+  let myProjectedReturnPaise: string | null = null;
+  {
+    let total = 0n;
+    let any = false;
+    for (const p of myPositions) {
+      const outcome = outcomes.find((o) => o.id === p.outcomeId)!;
+      const stakeBasis = BigInt(seed.provisional ? p.totalPaise : p.confirmedPaise);
+      const outcomeStake = BigInt(outcome.poolPaise);
+      if (outcomeStake > 0n && stakeBasis > 0n) {
+        total += (odds.distributablePaise * stakeBasis) / outcomeStake;
+        any = true;
+      }
+    }
+    myProjectedReturnPaise = any ? total.toString() : null;
+  }
+
+  let payouts: Payout[] = [];
+  if (seed.generatePayouts && seed.winningOutcomeLabel !== null) {
+    const winningOutcomeId = `${seed.id}-out-${seed.outcomeLabels.indexOf(seed.winningOutcomeLabel)}`;
+    const result = computePayouts(poolContribs, winningOutcomeId, {
+      rakeBps: seed.rakeEnabled ? seed.rakeBps : 0,
+    });
+    const rows = result.kind === "PAYOUT" ? result.payouts : result.refunds;
+    payouts = rows.map((row) => {
+      const user = seed.contributions.find((c) => c.user.id === row.userId)!.user;
+      return {
+        id: `${seed.id}-payout-${row.userId}`,
+        user,
+        amountPaise: row.amountPaise.toString(),
+        status: seed.payoutStatuses?.[row.userId] ?? "CONFIRMED",
+        sentAt: at(-1 * HOUR),
+        confirmedAt: at(-30 * MINUTE),
+      };
+    });
+  } else if (seed.refundAll) {
+    const totals = new Map<string, bigint>();
+    for (const c of seed.contributions) {
+      if (c.status === "CONFIRMED") totals.set(c.user.id, (totals.get(c.user.id) ?? 0n) + c.amountPaise);
+    }
+    payouts = [...totals.entries()].map(([userId, amountPaise]) => ({
+      id: `${seed.id}-payout-${userId}`,
+      user: seed.contributions.find((c) => c.user.id === userId)!.user,
+      amountPaise: amountPaise.toString(),
+      status: seed.payoutStatuses?.[userId] ?? "CONFIRMED",
+      sentAt: at(-1 * HOUR),
+      confirmedAt: at(-30 * MINUTE),
+    }));
+  }
+
+  return {
+    id: seed.id,
+    roomSlug: seed.roomSlug,
+    title: seed.title,
+    description: seed.description,
+    resolutionCriteria: seed.resolutionCriteria,
+    creator: seed.creator,
+    isCreator: seed.creator.id === CURRENT_USER.id,
+    isRoomAdmin: seed.isRoomAdmin,
+
+    status: seed.status,
+    provisional: seed.provisional,
+
+    upiId: seed.upiId,
+    upiQrUrl: seed.upiQrUrl,
+
+    rakeEnabled: seed.rakeEnabled,
+    rakeBps: seed.rakeBps,
+
+    opensAt: seed.opensAt,
+    closesAt: seed.closesAt,
+    reconcileBy: seed.reconcileBy,
+    eventAt: seed.eventAt,
+    lockedAt: seed.lockedAt,
+    resolvedAt: seed.resolvedAt,
+    disputeWindowEndsAt: seed.disputeWindowEndsAt,
+    voidedAt: seed.voidedAt,
+    voidReason: seed.voidReason,
+
+    pool: {
+      totalPaise: odds.poolPaise.toString(),
+      rakePaise: odds.rakePaise.toString(),
+      distributablePaise: odds.distributablePaise.toString(),
+      bettorCount: new Set(poolContribs.filter((c) => includeStatuses.includes(c.status)).map((c) => c.userId))
+        .size,
+    },
+
+    outcomes,
+    winningOutcomeId:
+      seed.winningOutcomeLabel === null
+        ? null
+        : `${seed.id}-out-${seed.outcomeLabels.indexOf(seed.winningOutcomeLabel)}`,
+
+    myPositions,
+    myOutstandingPaise,
+    myProjectedReturnPaise,
+
+    payouts,
+    disputes: seed.disputes,
+
+    canPlaceBet: seed.canPlaceBet,
+    canDispute: seed.canDispute,
+  };
+}
+
+/** Every contribution voids except CONFIRMED ones — what `POST /bets/{id}/lock` does. */
+function lockSeed(seed: BetSeed, lockedAt: string): BetSeed {
+  return {
+    ...seed,
+    status: "LOCKED",
+    provisional: false,
+    lockedAt,
+    contributions: seed.contributions.map((c) =>
+      c.status === "CONFIRMED" ? c : { ...c, status: "VOID", voidedAt: lockedAt }
+    ),
+  };
+}
+
+const BET_SEEDS: Record<string, BetSeed> = {
+  "clx0bet00001": {
+    id: "clx0bet00001",
+    roomSlug: "euros-2028",
+    title: "Who wins the league?",
+    description: "Straight up, no each-way. Whoever lifts the trophy in May.",
+    resolutionCriteria:
+      "Final Premier League table on the BBC Sport site at 23:59 IST on the last matchday of the 2027/28 season. Whoever’s top wins it.",
+    creator: DAVE,
+    status: "OPEN",
+    provisional: true,
+    upiId: "dave@okhdfcbank",
+    upiQrUrl: null,
+    rakeEnabled: false,
+    rakeBps: 0,
+    opensAt: at(-2 * DAY),
+    closesAt: at(38 * HOUR),
+    reconcileBy: at(48 * HOUR),
+    eventAt: at(4 * DAY),
+    lockedAt: null,
+    resolvedAt: null,
+    disputeWindowEndsAt: null,
+    voidedAt: null,
+    voidReason: null,
+    outcomeLabels: ["Arsenal", "Chelsea", "Spurs", "Anyone else"],
+    winningOutcomeLabel: null,
+    // Dave hedges — Arsenal is the main position (and mid-top-up, hence PENDING),
+    // with a small Chelsea stake alongside it. Exercises myPositions as an array.
+    contributions: [
+      { id: "c001", user: DAVE, outcome: 0, amountPaise: 500000n, status: "CONFIRMED", placedAt: at(-2 * DAY), confirmedAt: at(-2 * DAY) },
+      { id: "c002", user: DAVE, outcome: 0, amountPaise: 200000n, status: "PENDING", placedAt: at(-6 * HOUR) },
+      { id: "c003", user: DAVE, outcome: 1, amountPaise: 100000n, status: "CONFIRMED", placedAt: at(-30 * HOUR), confirmedAt: at(-29 * HOUR) },
+      { id: "c004", user: SAM, outcome: 0, amountPaise: 300000n, status: "CONFIRMED", placedAt: at(-40 * HOUR), confirmedAt: at(-39 * HOUR) },
+      { id: "c005", user: PRIYA, outcome: 0, amountPaise: 150000n, status: "SENT", placedAt: at(-4 * HOUR), sentAt: at(-3 * HOUR) },
+      { id: "c006", user: ARJUN, outcome: 1, amountPaise: 400000n, status: "CONFIRMED", placedAt: at(-3 * DAY), confirmedAt: at(-3 * DAY) },
+      { id: "c007", user: MEERA, outcome: 1, amountPaise: 100000n, status: "PENDING", placedAt: at(-2 * HOUR) },
+      { id: "c008", user: ROHIT, outcome: 2, amountPaise: 900000n, status: "CONFIRMED", placedAt: at(-5 * DAY), confirmedAt: at(-5 * DAY) },
+      { id: "c009", user: SAM, outcome: 3, amountPaise: 100000n, status: "CONFIRMED", placedAt: at(-40 * HOUR), confirmedAt: at(-39 * HOUR) },
+    ],
+    disputes: [],
+    generatePayouts: false,
+    canPlaceBet: true,
+    canDispute: false,
+    isRoomAdmin: true,
+  },
+
+  "clx0bet00003": {
+    id: "clx0bet00003",
+    roomSlug: "euros-2028",
+    title: "First goalscorer, Saturday",
+    description: null,
+    resolutionCriteria:
+      "The player credited with the first goal on the official Premier League matchcentre. Own goals don’t count — next scorer wins it instead.",
+    creator: DAVE,
+    status: "CLOSED",
+    provisional: true,
+    upiId: "dave@okhdfcbank",
+    upiQrUrl: null,
+    rakeEnabled: false,
+    rakeBps: 0,
+    opensAt: at(-4 * DAY),
+    closesAt: at(-3 * HOUR),
+    reconcileBy: at(7 * HOUR),
+    eventAt: at(20 * HOUR),
+    lockedAt: null,
+    resolvedAt: null,
+    disputeWindowEndsAt: null,
+    voidedAt: null,
+    voidReason: null,
+    outcomeLabels: ["Saka", "Havertz", "Palmer", "Ødegaard", "Own goal", "Anyone else"],
+    // Reconciliation in progress: Dave's own stake is confirmed, but three other
+    // bettors are still owed a look at their UPI app — the red dot has work to do.
+    winningOutcomeLabel: null,
+    contributions: [
+      { id: "c010", user: DAVE, outcome: 0, amountPaise: 300000n, status: "CONFIRMED", placedAt: at(-3 * DAY), confirmedAt: at(-3 * DAY) },
+      { id: "c011", user: SAM, outcome: 0, amountPaise: 200000n, status: "SENT", placedAt: at(-1 * DAY), sentAt: at(-20 * HOUR) },
+      { id: "c012", user: PRIYA, outcome: 1, amountPaise: 250000n, status: "CONFIRMED", placedAt: at(-2 * DAY), confirmedAt: at(-2 * DAY) },
+      { id: "c013", user: ARJUN, outcome: 2, amountPaise: 150000n, status: "PENDING", placedAt: at(-5 * HOUR) },
+      { id: "c014", user: MEERA, outcome: 3, amountPaise: 350000n, status: "CONFIRMED", placedAt: at(-3 * DAY), confirmedAt: at(-3 * DAY) },
+      { id: "c015", user: ROHIT, outcome: 4, amountPaise: 100000n, status: "SENT", placedAt: at(-6 * HOUR), sentAt: at(-5 * HOUR) },
+      { id: "c016", user: SAM, outcome: 5, amountPaise: 300000n, status: "CONFIRMED", placedAt: at(-2 * DAY), confirmedAt: at(-2 * DAY) },
+    ],
+    disputes: [],
+    generatePayouts: false,
+    canPlaceBet: false,
+    canDispute: false,
+    isRoomAdmin: true,
+  },
+
+  "clx0bet00004": {
+    id: "clx0bet00004",
+    roomSlug: "euros-2028",
+    title: "Top scorer by January",
+    description: "Golden Boot pace, halfway point.",
+    resolutionCriteria:
+      "Premier League top scorer per the official league site’s stats page at midnight IST, 1 January. Ties split the outcome’s pool evenly.",
+    creator: PRIYA,
+    status: "LOCKED",
+    provisional: false,
+    upiId: "priya@ybl",
+    upiQrUrl: null,
+    rakeEnabled: false,
+    rakeBps: 0,
+    opensAt: at(-12 * DAY),
+    closesAt: at(-2 * DAY),
+    reconcileBy: at(-30 * HOUR),
+    eventAt: at(6 * DAY),
+    lockedAt: at(-29 * HOUR),
+    resolvedAt: null,
+    disputeWindowEndsAt: null,
+    voidedAt: null,
+    voidReason: null,
+    outcomeLabels: ["Haaland", "Salah", "Watkins"],
+    winningOutcomeLabel: null,
+    // Already post-lock: everything unconfirmed has voided out. Priya's ₹1,50,000
+    // top-up never got confirmed and is gone — the survivor is her ₹5,00,000.
+    contributions: [
+      { id: "c020", user: DAVE, outcome: 0, amountPaise: 500000n, status: "CONFIRMED", placedAt: at(-10 * DAY), confirmedAt: at(-9 * DAY) },
+      { id: "c021", user: SAM, outcome: 0, amountPaise: 300000n, status: "CONFIRMED", placedAt: at(-9 * DAY), confirmedAt: at(-9 * DAY) },
+      { id: "c022", user: PRIYA, outcome: 1, amountPaise: 500000n, status: "CONFIRMED", placedAt: at(-11 * DAY), confirmedAt: at(-10 * DAY) },
+      { id: "c023", user: PRIYA, outcome: 1, amountPaise: 150000n, status: "VOID", placedAt: at(-31 * HOUR), voidedAt: at(-29 * HOUR) },
+      { id: "c024", user: ARJUN, outcome: 2, amountPaise: 400000n, status: "CONFIRMED", placedAt: at(-8 * DAY), confirmedAt: at(-8 * DAY) },
+      { id: "c025", user: MEERA, outcome: 0, amountPaise: 600000n, status: "CONFIRMED", placedAt: at(-7 * DAY), confirmedAt: at(-7 * DAY) },
+      { id: "c026", user: ROHIT, outcome: 1, amountPaise: 700000n, status: "CONFIRMED", placedAt: at(-6 * DAY), confirmedAt: at(-6 * DAY) },
+      { id: "c027", user: MEERA, outcome: 2, amountPaise: 200000n, status: "VOID", placedAt: at(-30 * HOUR), voidedAt: at(-29 * HOUR) },
+    ],
+    disputes: [],
+    generatePayouts: false,
+    canPlaceBet: false,
+    canDispute: false,
+    isRoomAdmin: true,
+  },
+
+  "clx0bet00005": {
+    id: "clx0bet00005",
+    roomSlug: "euros-2028",
+    title: "Does Arjun finish the marathon under 4h?",
+    description: "He said he’d train. He did not train.",
+    resolutionCriteria: "Arjun’s chip time on the official race timing page. Under 4:00:00 exactly wins Yes.",
+    creator: SAM,
+    status: "DISPUTED",
+    provisional: false,
+    upiId: "sam@paytm",
+    upiQrUrl: null,
+    rakeEnabled: false,
+    rakeBps: 0,
+    opensAt: at(-20 * DAY),
+    closesAt: at(-9 * DAY),
+    reconcileBy: at(-8 * DAY),
+    eventAt: at(-7 * DAY),
+    lockedAt: at(-8 * DAY),
+    resolvedAt: at(-7 * DAY),
+    disputeWindowEndsAt: at(17 * HOUR),
+    voidedAt: null,
+    voidReason: null,
+    outcomeLabels: ["Yes", "No"],
+    winningOutcomeLabel: "Yes",
+    contributions: [
+      { id: "c030", user: DAVE, outcome: 0, amountPaise: 1000000n, status: "CONFIRMED", placedAt: at(-19 * DAY), confirmedAt: at(-18 * DAY) },
+      { id: "c031", user: SAM, outcome: 0, amountPaise: 500000n, status: "CONFIRMED", placedAt: at(-18 * DAY), confirmedAt: at(-17 * DAY) },
+      { id: "c032", user: PRIYA, outcome: 1, amountPaise: 1200000n, status: "CONFIRMED", placedAt: at(-17 * DAY), confirmedAt: at(-16 * DAY) },
+      { id: "c033", user: MEERA, outcome: 1, amountPaise: 900000n, status: "CONFIRMED", placedAt: at(-16 * DAY), confirmedAt: at(-15 * DAY) },
+      { id: "c034", user: ROHIT, outcome: 0, amountPaise: 800000n, status: "CONFIRMED", placedAt: at(-15 * DAY), confirmedAt: at(-14 * DAY) },
+    ],
+    disputes: [
+      {
+        id: "d001",
+        raisedBy: PRIYA,
+        reason:
+          "The official timing mat glitched at the 30k marker and Arjun’s splits don’t reconcile — his own watch has him finishing at 4:03, a minute either side of the cutoff. Asking for the watch time to stand instead of the mat’s.",
+        status: "OPEN",
+        createdAt: at(-6 * DAY),
+        resolvedAt: null,
+        resolvedBy: null,
+      },
+    ],
+    generatePayouts: false,
+    canPlaceBet: false,
+    canDispute: false,
+    isRoomAdmin: true,
+  },
+
+  "clx0bet00006": {
+    id: "clx0bet00006",
+    roomSlug: "euros-2028",
+    title: "Opening weekend clean sheets",
+    description: null,
+    resolutionCriteria:
+      "Team with the most clean sheets across the opening weekend’s fixtures, per the official Premier League stats page. Ties split the pool.",
+    creator: DAVE,
+    status: "SETTLED",
+    provisional: false,
+    upiId: "dave@okhdfcbank",
+    upiQrUrl: null,
+    rakeEnabled: false,
+    rakeBps: 0,
+    opensAt: at(-30 * DAY),
+    closesAt: at(-24 * DAY),
+    reconcileBy: at(-23 * DAY),
+    eventAt: at(-22 * DAY),
+    lockedAt: at(-23 * DAY),
+    resolvedAt: at(-21 * DAY),
+    disputeWindowEndsAt: at(-20 * DAY),
+    voidedAt: null,
+    voidReason: null,
+    outcomeLabels: ["Arsenal", "City", "Villa"],
+    winningOutcomeLabel: "Arsenal",
+    contributions: [
+      { id: "c040", user: DAVE, outcome: 0, amountPaise: 400000n, status: "CONFIRMED", placedAt: at(-29 * DAY), confirmedAt: at(-28 * DAY) },
+      { id: "c041", user: SAM, outcome: 0, amountPaise: 300000n, status: "CONFIRMED", placedAt: at(-28 * DAY), confirmedAt: at(-27 * DAY) },
+      { id: "c042", user: PRIYA, outcome: 1, amountPaise: 600000n, status: "CONFIRMED", placedAt: at(-27 * DAY), confirmedAt: at(-26 * DAY) },
+      { id: "c043", user: ARJUN, outcome: 2, amountPaise: 500000n, status: "CONFIRMED", placedAt: at(-26 * DAY), confirmedAt: at(-25 * DAY) },
+      { id: "c044", user: MEERA, outcome: 0, amountPaise: 200000n, status: "CONFIRMED", placedAt: at(-25 * DAY), confirmedAt: at(-24 * DAY) },
+      { id: "c045", user: ROHIT, outcome: 1, amountPaise: 400000n, status: "CONFIRMED", placedAt: at(-25 * DAY), confirmedAt: at(-24 * DAY) },
+    ],
+    disputes: [],
+    generatePayouts: true,
+    canPlaceBet: false,
+    canDispute: false,
+    isRoomAdmin: true,
+  },
+
+  "clx0bet00007": {
+    id: "clx0bet00007",
+    roomSlug: "euros-2028",
+    title: "Friendly vs Spain — result",
+    description: null,
+    resolutionCriteria: "Full-time result per the official match report. Extra time doesn’t apply — it’s a friendly.",
+    creator: MEERA,
+    status: "VOID",
+    provisional: false,
+    upiId: "meera@oksbi",
+    upiQrUrl: null,
+    rakeEnabled: false,
+    rakeBps: 0,
+    opensAt: at(-40 * DAY),
+    closesAt: at(-33 * DAY),
+    reconcileBy: at(-32 * DAY),
+    eventAt: at(-31 * DAY),
+    lockedAt: at(-32 * DAY),
+    resolvedAt: null,
+    disputeWindowEndsAt: null,
+    voidedAt: at(-31 * DAY),
+    voidReason: "Match was called off at half-time for a floodlight failure and never rescheduled inside the resolution window. Everyone’s made whole.",
+    outcomeLabels: ["Win", "Draw", "Loss"],
+    winningOutcomeLabel: null,
+    contributions: [
+      { id: "c050", user: DAVE, outcome: 0, amountPaise: 150000n, status: "CONFIRMED", placedAt: at(-39 * DAY), confirmedAt: at(-38 * DAY) },
+      { id: "c051", user: SAM, outcome: 1, amountPaise: 200000n, status: "CONFIRMED", placedAt: at(-38 * DAY), confirmedAt: at(-37 * DAY) },
+      { id: "c052", user: PRIYA, outcome: 2, amountPaise: 250000n, status: "CONFIRMED", placedAt: at(-37 * DAY), confirmedAt: at(-36 * DAY) },
+      { id: "c053", user: ARJUN, outcome: 0, amountPaise: 300000n, status: "CONFIRMED", placedAt: at(-36 * DAY), confirmedAt: at(-35 * DAY) },
+    ],
+    disputes: [],
+    // No winner — the match was called off, not adjudicated. Refunds face value
+    // to everyone who paid in; no rake, ever, on a refund (.agent/IDEA.md).
+    generatePayouts: false,
+    refundAll: true,
+    canPlaceBet: false,
+    canDispute: false,
+    isRoomAdmin: true,
+  },
+
+  "clx0bet00002": {
+    id: "clx0bet00002",
+    roomSlug: "euros-2028",
+    // The title F1 sized the display face for. If it wraps badly, that's a bug.
+    title: "Will Dave text his ex before Christmas?",
+    description: null,
+    resolutionCriteria: "Screenshots or it didn’t happen. Dave doesn’t get to self-report on this one — Sam adjudicates.",
+    creator: SAM,
+    status: "OPEN",
+    provisional: true,
+    upiId: "sam@paytm",
+    upiQrUrl: null,
+    rakeEnabled: false,
+    rakeBps: 0,
+    opensAt: at(-6 * DAY),
+    closesAt: at(45 * MINUTE),
+    reconcileBy: at(10 * HOUR),
+    eventAt: null,
+    lockedAt: null,
+    resolvedAt: null,
+    disputeWindowEndsAt: null,
+    voidedAt: null,
+    voidReason: null,
+    outcomeLabels: ["Yes", "No"],
+    winningOutcomeLabel: null,
+    // Dave isn't in this one — the point of this fixture is "you're not in it".
+    contributions: [
+      { id: "c070", user: SAM, outcome: 0, amountPaise: 300000n, status: "CONFIRMED", placedAt: at(-5 * DAY), confirmedAt: at(-5 * DAY) },
+      { id: "c071", user: PRIYA, outcome: 1, amountPaise: 250000n, status: "CONFIRMED", placedAt: at(-4 * DAY), confirmedAt: at(-4 * DAY) },
+      { id: "c072", user: ARJUN, outcome: 0, amountPaise: 400000n, status: "SENT", placedAt: at(-3 * HOUR), sentAt: at(-2 * HOUR) },
+      { id: "c073", user: MEERA, outcome: 1, amountPaise: 350000n, status: "CONFIRMED", placedAt: at(-2 * DAY), confirmedAt: at(-2 * DAY) },
+      { id: "c074", user: ROHIT, outcome: 0, amountPaise: 500000n, status: "CONFIRMED", placedAt: at(-1 * DAY), confirmedAt: at(-1 * DAY) },
+    ],
+    disputes: [],
+    generatePayouts: false,
+    canPlaceBet: true,
+    canDispute: false,
+    isRoomAdmin: true,
+  },
+
+  "clx0bet00010": {
+    id: "clx0bet00010",
+    roomSlug: "random",
+    title: "Rain on Sunday?",
+    description: null,
+    resolutionCriteria: "IMD’s nearest station recording measurable rainfall between 6am and 6pm IST on Sunday.",
+    creator: MEERA,
+    status: "OPEN",
+    provisional: true,
+    upiId: "meera@oksbi",
+    upiQrUrl: null,
+    rakeEnabled: false,
+    rakeBps: 0,
+    opensAt: at(-1 * DAY),
+    closesAt: at(2 * DAY),
+    reconcileBy: at(3 * DAY),
+    eventAt: at(3 * DAY),
+    lockedAt: null,
+    resolvedAt: null,
+    disputeWindowEndsAt: null,
+    voidedAt: null,
+    voidReason: null,
+    outcomeLabels: ["Yes", "No"],
+    winningOutcomeLabel: null,
+    contributions: [
+      { id: "c080", user: SAM, outcome: 0, amountPaise: 30000n, status: "CONFIRMED", placedAt: at(-1 * DAY), confirmedAt: at(-20 * HOUR) },
+      { id: "c081", user: PRIYA, outcome: 1, amountPaise: 40000n, status: "CONFIRMED", placedAt: at(-18 * HOUR), confirmedAt: at(-17 * HOUR) },
+      { id: "c082", user: ARJUN, outcome: 0, amountPaise: 25000n, status: "SENT", placedAt: at(-4 * HOUR), sentAt: at(-3 * HOUR) },
+      { id: "c083", user: ROHIT, outcome: 1, amountPaise: 30000n, status: "CONFIRMED", placedAt: at(-10 * HOUR), confirmedAt: at(-9 * HOUR) },
+    ],
+    disputes: [],
+    generatePayouts: false,
+    canPlaceBet: true,
+    canDispute: false,
+    isRoomAdmin: false,
+  },
+
+  "clx0bet00011": {
+    id: "clx0bet00011",
+    roomSlug: "random",
+    title: "Sam’s flight is late again",
+    description: null,
+    resolutionCriteria: "Delayed if wheels-up is more than 30 minutes past the scheduled departure, per the airline app.",
+    creator: SAM,
+    status: "RESOLVED",
+    // Established by the existing BetSummary fixture's own comment: RESOLVED is
+    // provisional despite a winner existing, because the dispute window is open.
+    provisional: true,
+    upiId: "sam@paytm",
+    upiQrUrl: null,
+    rakeEnabled: false,
+    rakeBps: 0,
+    opensAt: at(-8 * DAY),
+    closesAt: at(-3 * DAY),
+    reconcileBy: at(-2 * DAY),
+    eventAt: at(-2 * DAY),
+    lockedAt: at(-2 * DAY),
+    resolvedAt: at(-1 * DAY),
+    disputeWindowEndsAt: at(23 * HOUR),
+    voidedAt: null,
+    voidReason: null,
+    outcomeLabels: ["Late", "On time"],
+    winningOutcomeLabel: "Late",
+    contributions: [
+      { id: "c060", user: DAVE, outcome: 0, amountPaise: 50000n, status: "CONFIRMED", placedAt: at(-7 * DAY), confirmedAt: at(-6 * DAY) },
+      { id: "c061", user: SAM, outcome: 1, amountPaise: 80000n, status: "CONFIRMED", placedAt: at(-7 * DAY), confirmedAt: at(-6 * DAY) },
+      { id: "c062", user: MEERA, outcome: 0, amountPaise: 120000n, status: "CONFIRMED", placedAt: at(-6 * DAY), confirmedAt: at(-5 * DAY) },
+      { id: "c063", user: PRIYA, outcome: 0, amountPaise: 60000n, status: "CONFIRMED", placedAt: at(-6 * DAY), confirmedAt: at(-5 * DAY) },
+      { id: "c064", user: ARJUN, outcome: 1, amountPaise: 40000n, status: "CONFIRMED", placedAt: at(-5 * DAY), confirmedAt: at(-4 * DAY) },
+    ],
+    disputes: [],
+    // Window's still open — payouts don't generate until it shuts with no dispute.
+    generatePayouts: false,
+    canPlaceBet: false,
+    // Dave holds a position and the window's open, so he can challenge the call.
+    canDispute: true,
+    isRoomAdmin: false,
+  },
+
+  "clx0bet00099": {
+    id: "clx0bet00099",
+    roomSlug: "euros-2028",
+    title: "Will it rain at Priya’s wedding?",
+    description: "Outdoor ceremony. She will not be happy if this resolves Yes.",
+    resolutionCriteria: "IMD’s Chennai station recording any measurable rainfall between 9am and 6pm on the day.",
+    creator: DAVE,
+    status: "DRAFT",
+    provisional: true,
+    upiId: "dave@okhdfcbank",
+    upiQrUrl: null,
+    rakeEnabled: false,
+    rakeBps: 0,
+    opensAt: at(2 * DAY),
+    closesAt: at(9 * DAY),
+    reconcileBy: at(10 * DAY),
+    eventAt: at(10 * DAY),
+    lockedAt: null,
+    resolvedAt: null,
+    disputeWindowEndsAt: null,
+    voidedAt: null,
+    voidReason: null,
+    outcomeLabels: ["Yes", "No"],
+    winningOutcomeLabel: null,
+    contributions: [],
+    disputes: [],
+    generatePayouts: false,
+    canPlaceBet: false,
+    canDispute: false,
+    isRoomAdmin: true,
+  },
+
+  // Not in any room's list — a draft belongs to its creator alone. Exists so
+  // `getBet` has something real to enforce NOT_FOUND against: API.md says a
+  // room member who isn't the draft's creator gets NOT_FOUND, same as a
+  // stranger. Requested directly by id in mocks/data.test.ts.
+  "clx0bet00098": {
+    id: "clx0bet00098",
+    roomSlug: "euros-2028",
+    title: "Sam’s secret draft",
+    description: null,
+    resolutionCriteria: "Not public yet.",
+    creator: SAM,
+    status: "DRAFT",
+    provisional: true,
+    upiId: "sam@paytm",
+    upiQrUrl: null,
+    rakeEnabled: false,
+    rakeBps: 0,
+    opensAt: at(3 * DAY),
+    closesAt: at(10 * DAY),
+    reconcileBy: at(11 * DAY),
+    eventAt: null,
+    lockedAt: null,
+    resolvedAt: null,
+    disputeWindowEndsAt: null,
+    voidedAt: null,
+    voidReason: null,
+    outcomeLabels: ["Yes", "No"],
+    winningOutcomeLabel: null,
+    contributions: [],
+    disputes: [],
+    generatePayouts: false,
+    canPlaceBet: false,
+    canDispute: false,
+    isRoomAdmin: true,
+  },
+};
+
+export const BET_DETAIL: Record<string, Omit<BetDetail, "serverTime">> = Object.fromEntries(
+  Object.entries(BET_SEEDS).map(([id, seed]) => [id, buildBetDetail(seed)])
+);
+
+/**
+ * `?mock=empty` — a freshly published `OPEN` bet with no money in it at all. A
+ * real state on day one: zero pool, `odds: null` on every outcome, `myPositions:
+ * []`. Independent of whichever betId was requested, same as `listBets`'s empty
+ * scenario ignoring the room slug — this is what "nothing here yet" looks like,
+ * not a specific bet.
+ */
+export function emptyBetDetail(betId: string): Omit<BetDetail, "serverTime"> {
+  return buildBetDetail({
+    id: betId,
+    roomSlug: "euros-2028",
+    title: "Anyone hit 10k steps today?",
+    description: null,
+    resolutionCriteria: "Screenshot of the Health app step count at midnight IST.",
+    creator: DAVE,
+    status: "OPEN",
+    provisional: true,
+    upiId: "dave@okhdfcbank",
+    upiQrUrl: null,
+    rakeEnabled: false,
+    rakeBps: 0,
+    opensAt: at(0),
+    closesAt: at(1 * DAY),
+    reconcileBy: at(2 * DAY),
+    eventAt: null,
+    lockedAt: null,
+    resolvedAt: null,
+    disputeWindowEndsAt: null,
+    voidedAt: null,
+    voidReason: null,
+    outcomeLabels: ["Yes", "No"],
+    winningOutcomeLabel: null,
+    contributions: [],
+    disputes: [],
+    generatePayouts: false,
+    canPlaceBet: true,
+    canDispute: false,
+    isRoomAdmin: true,
+  });
+}
+
+/**
+ * `?mock=locking` — served CLOSED, then flips to LOCKED client-side ~1.2s later,
+ * so F3's lock reveal is reviewable in a browser rather than only by commenting
+ * out a line. Reuses `clx0bet00003`'s seed (it's already CLOSED, with a mix of
+ * confirmed and unconfirmed money) rather than authoring a parallel fixture —
+ * `lockSeed` is exactly what `POST /bets/{id}/lock` does to it.
+ */
+export function lockingBetDetail(betId: string, phase: "closed" | "locked"): Omit<BetDetail, "serverTime"> {
+  const base = { ...BET_SEEDS["clx0bet00003"], id: betId };
+  if (phase === "closed") return buildBetDetail(base);
+  return buildBetDetail(lockSeed(base, at(0)));
+}

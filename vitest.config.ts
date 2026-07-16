@@ -12,7 +12,7 @@ export default defineConfig({
   resolve: { tsconfigPaths: true },
   test: {
     environment: "node",
-    include: ["lib/**/*.test.ts", "test/**/*.test.ts"],
+    include: ["lib/**/*.test.ts", "test/**/*.test.ts", "mocks/**/*.test.ts"],
     exclude: ["node_modules/**", ".next/**", "lib/generated/**"],
   },
 });

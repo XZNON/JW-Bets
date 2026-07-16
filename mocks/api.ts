@@ -1,5 +1,6 @@
 import { ApiError } from "@/types/api";
 import type {
+  BetDetail,
   BetsResponse,
   InviteResponse,
   MembersResponse,
@@ -8,7 +9,18 @@ import type {
   RoomSummary,
   SessionResponse,
 } from "@/types/api";
-import { BETS, CURRENT_USER, INVITE_TOKENS, MEMBERS, ROOM_DETAIL, ROOMS, serverTime } from "./data";
+import {
+  BET_DETAIL,
+  BETS,
+  CURRENT_USER,
+  emptyBetDetail,
+  INVITE_TOKENS,
+  lockingBetDetail,
+  MEMBERS,
+  ROOM_DETAIL,
+  ROOMS,
+  serverTime,
+} from "./data";
 
 /**
  * The mock API. **This module is the seam.**
@@ -45,6 +57,18 @@ export type MockScenario = "ok" | "loading" | "empty" | "error";
 
 export function asScenario(value: string | null | undefined): MockScenario {
   return value === "loading" || value === "empty" || value === "error" ? value : "ok";
+}
+
+/**
+ * `getBet` alone adds a fifth state: `locking`, F3's rehearsal for the CLOSED →
+ * LOCKED reveal. It isn't part of `MockScenario` because no other screen has a
+ * transition to rehearse — folding it in there would make every other `?mock=`
+ * consumer handle a branch that can never apply to it.
+ */
+export type BetMockScenario = MockScenario | "locking";
+
+export function asBetScenario(value: string | null | undefined): BetMockScenario {
+  return value === "locking" ? "locking" : asScenario(value);
 }
 
 /** Never resolves. Stands in for a request in flight, so the skeleton stays up. */
@@ -358,4 +382,46 @@ export async function listBets(slug: string, scenario: MockScenario = "ok"): Pro
     nextCursor: null,
     serverTime: serverTime(),
   });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Bet detail — F3                                                            */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * When `?mock=locking` first hits this module, so the CLOSED phase lasts a fixed
+ * ~1.2s from first request rather than from page mount — a slow first paint
+ * shouldn't shrink the window the reveal has to fire in.
+ */
+let lockingStartedAt: number | null = null;
+const LOCKING_PHASE_MS = 1200;
+
+/** `GET /api/bets/{betId}`. The main screen — everything F3 renders comes from here. */
+export async function getBet(betId: string, scenario: BetMockScenario = "ok"): Promise<BetDetail> {
+  if (scenario === "locking") {
+    if (lockingStartedAt === null) lockingStartedAt = Date.now();
+    const phase = Date.now() - lockingStartedAt < LOCKING_PHASE_MS ? "closed" : "locked";
+    return delay({ ...lockingBetDetail(betId, phase), serverTime: serverTime() });
+  }
+
+  const f = fail(scenario);
+  if (f) return f;
+
+  if (scenario === "empty") {
+    return delay({ ...emptyBetDetail(betId), serverTime: serverTime() });
+  }
+
+  const bet = BET_DETAIL[betId];
+
+  // A DRAFT is hidden from everyone but its creator — same NOT_FOUND a stranger
+  // gets for any hidden resource, not a "this exists but you can't see it" hint
+  // (API.md). The creator always sees their own draft.
+  if (!bet || (bet.status === "DRAFT" && !bet.isCreator)) {
+    throw new ApiError({
+      code: "NOT_FOUND",
+      message: "That bet doesn’t exist, or you don’t have access to it.",
+    });
+  }
+
+  return delay({ ...bet, serverTime: serverTime() });
 }

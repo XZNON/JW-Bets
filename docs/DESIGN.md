@@ -79,6 +79,25 @@ transition is the payoff for the entire reconciliation phase (IDEA.md: "that rev
 the real one"). **F3 owns making it land** — the components hand you the two states; the animation
 between them is yours. Respect `prefers-reduced-motion` (globals.css already kills durations).
 
+**Resolved by F3.** `<Odds>`'s brass default and "one or two brass figures per screen, maximum"
+above collide head-on the moment a bet has more than two outcomes: a LOCKED four-outcome bet would
+put brass on every row, and the palette's own rule says that's the same as putting brass nowhere.
+
+F3 kept the discipline rule and overrode the component default on the outcome table specifically:
+
+- **Final odds in the outcome table render bone** — true, sharp, no decoration. Bone already reads as
+  "settled" against chalk; it doesn't need brass to say so a second time.
+- **Brass stays reserved for the ≤2 figures that are about *your* money**: your projected return
+  (`myProjectedReturnPaise`, the one `size="xl"` hero figure on the screen), and the odds on the
+  outcome you actually backed — or the winning outcome, once `RESOLVED`. `<OutcomeRow highlight>`
+  is the switch: `false` renders bone, `true` renders brass.
+- A bet you're not in has **zero brass on screen**. That's correct, not a bug — nothing on that
+  screen is your number.
+
+The lock reveal still lands doing this: the whole table goes chalk → bone in one sweep, and your row
+(if you have one) goes chalk → brass in the same sweep. It arguably reads *harder* this way — your
+number visibly separates from the board's numbers at the exact moment they both go final.
+
 ---
 
 ## Palette
@@ -196,6 +215,15 @@ Added by F2:
 | `<Input>` | shadcn's, themed. `h-11` and `text-base` — under 16px iOS zooms on focus, which is a horizontal scroll. |
 | `<Button size="touch">` | 44px. shadcn's scale tops out at `h-9`, which is a desktop toolbar's number, not a thumb's. |
 | `useAsync(fn, key)` | `hooks/use-async.ts`. One read → `loading | ready | error` + `retry`, so the three states are the same shape on every screen. `error` is always an `ApiError`, so you can branch on `.code`. |
+
+Added by F3:
+
+| Component | Notes |
+| --- | --- |
+| `<BetTimeline>` | The four timestamps (five during `CLOSED`) as a rail. One live, ticking mark; the rest are plain dates — solid bone once passed, dashed chalk while still ahead. |
+| `<StatusBoard status>` | The one-line strip under a bet's title: what the status means, tinted, plus a caller-supplied `secondary` for what it means for *you*. `VOID` shows the real `voidReason`, struck through, instead of the generic copy. |
+| `<OutcomeRow>` / `<PositionRow>` / `<RedDot>` | The outcome table row (a `<details>` disclosure of who's in it) and the position line inside it. `highlight` is the brass switch — see "Resolved by F3" above. |
+| `useLockReveal(betId, status)` / `revealRowProps(i, revealing)` | `components/lock-reveal.tsx`. Fires on a live CLOSED→LOCKED transition or on first view of an already-LOCKED bet this session (`sessionStorage`-gated). Spread `revealRowProps` onto each row; the CSS lives in `globals.css` as `.lock-reveal-row`. |
 
 ### Where the data comes from (until I1)
 

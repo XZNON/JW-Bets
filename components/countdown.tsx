@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { formatAbsoluteIST } from "@/lib/ist";
 import { cn } from "@/lib/utils";
 import { Figure, type FigureTone } from "./provisional";
 
@@ -25,28 +26,6 @@ import { Figure, type FigureTone } from "./provisional";
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-
-/**
- * India is UTC+5:30 and has no DST, so the whole timezone problem is one constant.
- *
- * Formatting by hand rather than with `Intl` is the same call `lib/money.ts` makes
- * ("so it can't drift with the host's ICU data") and it buys a second thing here:
- * server and client cannot disagree, so there's no hydration mismatch to suppress.
- */
-const IST_OFFSET_MS = 5.5 * HOUR;
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/** "Fri 18 Jul, 11:59 pm" — IST, deterministic on both sides of the wire. */
-function formatAbsoluteIST(epochMs: number): string {
-  const d = new Date(epochMs + IST_OFFSET_MS);
-  const hours24 = d.getUTCHours();
-  const hours12 = hours24 % 12 || 12;
-  const minutes = String(d.getUTCMinutes()).padStart(2, "0");
-  const meridiem = hours24 < 12 ? "am" : "pm";
-
-  return `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}, ${hours12}:${minutes} ${meridiem}`;
-}
 
 /**
  * "3d 4h" · "4h 12m" · "45m 12s" · "8s"

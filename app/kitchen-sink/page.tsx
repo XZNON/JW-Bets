@@ -1,14 +1,20 @@
 import { AppShell } from "@/components/app-shell";
+import { BetTimeline } from "@/components/bet-timeline";
 import { CopyButton } from "@/components/copy-button";
 import { Countdown } from "@/components/countdown";
 import { Money } from "@/components/money";
 import { Odds } from "@/components/odds";
+import { OutcomeRow } from "@/components/outcome-row";
+import { PositionRow } from "@/components/position-row";
 import { Figure, ProvisionalNote, ProvisionalTag } from "@/components/provisional";
 import { RoleBadge } from "@/components/role-badge";
 import { EmptyState, ErrorState, Skeleton, SkeletonRows } from "@/components/states";
+import { StatusBoard } from "@/components/status-board";
 import { BET_STATUS_COPY, StatusBadge, type BetStatus } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import type { Outcome } from "@/types/api";
+import { LockRevealDemo } from "./lock-reveal-demo";
 
 /**
  * Every component, every state. This route exists so F2–F6 can see what already
@@ -37,6 +43,86 @@ const STATUSES: BetStatus[] = [
   "DISPUTED",
   "SETTLED",
   "VOID",
+];
+
+const DEMO_OUTCOMES: Outcome[] = [
+  {
+    id: "demo-out-arsenal",
+    label: "Arsenal",
+    sortOrder: 0,
+    poolPaise: "1500000",
+    bettorCount: 4,
+    odds: "2.35",
+    isWinner: false,
+    positions: [
+      {
+        id: "demo-pos-dave",
+        user: { id: "demo-dave", name: "Dave", image: null },
+        outcomeId: "demo-out-arsenal",
+        totalPaise: "700000",
+        confirmedPaise: "500000",
+        outstandingPaise: "200000",
+        contributions: [],
+      },
+      {
+        id: "demo-pos-sam",
+        user: { id: "demo-sam", name: "Sam", image: null },
+        outcomeId: "demo-out-arsenal",
+        totalPaise: "300000",
+        confirmedPaise: "300000",
+        outstandingPaise: "0",
+        contributions: [],
+      },
+      {
+        id: "demo-pos-rohit",
+        user: { id: "demo-rohit", name: "Rohit Balasubramanian", image: null },
+        outcomeId: "demo-out-arsenal",
+        totalPaise: "500000",
+        confirmedPaise: "500000",
+        outstandingPaise: "0",
+        contributions: [],
+      },
+    ],
+  },
+  {
+    id: "demo-out-chelsea",
+    label: "Chelsea — the winner",
+    sortOrder: 1,
+    poolPaise: "900000",
+    bettorCount: 2,
+    odds: "1.85",
+    isWinner: true,
+    positions: [
+      {
+        id: "demo-pos-priya",
+        user: { id: "demo-priya", name: "Priya", image: null },
+        outcomeId: "demo-out-chelsea",
+        totalPaise: "600000",
+        confirmedPaise: "600000",
+        outstandingPaise: "0",
+        contributions: [],
+      },
+      {
+        id: "demo-pos-meera",
+        user: { id: "demo-meera", name: "Meera", image: null },
+        outcomeId: "demo-out-chelsea",
+        totalPaise: "300000",
+        confirmedPaise: "300000",
+        outstandingPaise: "0",
+        contributions: [],
+      },
+    ],
+  },
+  {
+    id: "demo-out-spurs",
+    label: "Spurs",
+    sortOrder: 2,
+    poolPaise: "0",
+    bettorCount: 0,
+    odds: null,
+    isWinner: false,
+    positions: [],
+  },
 ];
 
 const PALETTE = [
@@ -278,6 +364,116 @@ export default async function KitchenSink() {
             />
             <Caption>All four of a bet’s timestamps use the same component.</Caption>
           </Panel>
+        </Section>
+
+        {/* ------------------------------------------------------------------ */}
+        {/* Added by F3. -------------------------------------------------------*/}
+        <Section
+          title="Bet timeline"
+          note="One mark is active and ticks live — closesAt while OPEN, reconcileBy while CLOSED, eventAt while LOCKED, the dispute window while RESOLVED. The rest are plain dates: solid bone once passed, dashed chalk while still ahead."
+        >
+          <Panel>
+            <Eyebrow>OPEN — closes is the active mark</Eyebrow>
+            <BetTimeline
+              status="OPEN"
+              serverTime={serverTime}
+              opensAt={new Date(now - 2 * 24 * HOUR).toISOString()}
+              closesAt={new Date(now + 38 * HOUR).toISOString()}
+              reconcileBy={new Date(now + 48 * HOUR).toISOString()}
+              eventAt={new Date(now + 4 * 24 * HOUR).toISOString()}
+              disputeWindowEndsAt={null}
+            />
+          </Panel>
+          <Panel>
+            <Eyebrow>CLOSED — reconcileBy joins the rail and is the active mark</Eyebrow>
+            <BetTimeline
+              status="CLOSED"
+              serverTime={serverTime}
+              opensAt={new Date(now - 4 * 24 * HOUR).toISOString()}
+              closesAt={new Date(now - 3 * HOUR).toISOString()}
+              reconcileBy={new Date(now + 7 * HOUR).toISOString()}
+              eventAt={new Date(now + 20 * HOUR).toISOString()}
+              disputeWindowEndsAt={null}
+            />
+          </Panel>
+          <Panel>
+            <Eyebrow>RESOLVED — dispute window is the active mark</Eyebrow>
+            <BetTimeline
+              status="RESOLVED"
+              serverTime={serverTime}
+              opensAt={new Date(now - 8 * 24 * HOUR).toISOString()}
+              closesAt={new Date(now - 3 * 24 * HOUR).toISOString()}
+              reconcileBy={new Date(now - 2 * 24 * HOUR).toISOString()}
+              eventAt={new Date(now - 2 * 24 * HOUR).toISOString()}
+              disputeWindowEndsAt={new Date(now + 17 * HOUR).toISOString()}
+            />
+          </Panel>
+        </Section>
+
+        {/* ------------------------------------------------------------------ */}
+        <Section
+          title="Status board"
+          note="The one-line strip under a bet's title. Tinted per status; VOID replaces the generic meaning with the real reason and strikes it through."
+        >
+          <div className="flex flex-col gap-2">
+            <StatusBoard status="OPEN" secondary="You’re in for ₹7,000" />
+            <StatusBoard
+              status="CLOSED"
+              secondary={
+                <span className="inline-flex items-baseline gap-1.5">
+                  You still owe Dave <Money paise="200000" tone="sindoor" size="xs" />
+                </span>
+              }
+            />
+            <StatusBoard status="LOCKED" secondary="You’re not in this one." />
+            <StatusBoard status="DISPUTED" secondary="Frozen until an admin rules." />
+            <StatusBoard status="SETTLED" secondary="You got back ₹11,75,000" />
+            <StatusBoard
+              status="VOID"
+              voidReason="Match was called off at half-time for a floodlight failure and never rescheduled. Everyone’s made whole."
+            />
+          </div>
+        </Section>
+
+        {/* ------------------------------------------------------------------ */}
+        <Section
+          title="Outcome row + position row"
+          note="Label, pool, bettor count, odds, and a one-tap disclosure of who's in it — everything public (IDEA.md's “fully open”). Brass odds mark the outcome you backed, or the winner; every other row is bone."
+        >
+          <div className="flex flex-col gap-2">
+            {DEMO_OUTCOMES.map((outcome) => (
+              <OutcomeRow
+                key={outcome.id}
+                outcome={outcome}
+                provisional={false}
+                highlight={outcome.isWinner || outcome.id === "demo-out-arsenal"}
+                defaultOpen={outcome.id === "demo-out-arsenal"}
+                currentUserId="demo-dave"
+              />
+            ))}
+          </div>
+          <Caption>
+            The Arsenal row is expanded by default (it’s “yours” in this demo) and its top
+            position carries the red dot — Dave still owes ₹2,000 of his ₹7,000. The Spurs row
+            shows the zero-money state: <Code>odds: null</Code> renders “—”, never a fabricated
+            ratio.
+          </Caption>
+
+          <Panel>
+            <Eyebrow>PositionRow on its own</Eyebrow>
+            <div className="flex w-full flex-col divide-y divide-rule">
+              <PositionRow position={DEMO_OUTCOMES[0].positions[0]} highlight />
+              <PositionRow position={DEMO_OUTCOMES[0].positions[1]} />
+            </div>
+          </Panel>
+        </Section>
+
+        {/* ------------------------------------------------------------------ */}
+        <Section
+          title="Lock reveal"
+          note="The payoff for the whole reconciliation phase. `<Odds>` already goes chalk → brass the instant `provisional` flips false — this is what makes that instant land as a moment: a staggered settle-into-focus plus a brass wipe, timed down the table. Respects prefers-reduced-motion globally; both end states are correct with zero motion."
+        >
+          <LockRevealDemo />
         </Section>
 
         {/* ------------------------------------------------------------------ */}

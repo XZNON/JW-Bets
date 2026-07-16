@@ -117,6 +117,141 @@ export interface BetsResponse {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Bet detail — F3                                                             */
+/* -------------------------------------------------------------------------- */
+
+export type ContribStatus = "PENDING" | "SENT" | "CONFIRMED" | "VOID";
+export type PayoutStatus = "PENDING" | "SENT" | "CONFIRMED";
+export type DisputeStatus = "OPEN" | "UPHELD" | "REJECTED";
+
+/** One UPI transfer. Immutable once `CONFIRMED` — a correction is a new row. */
+export interface Contribution {
+  id: string;
+  amountPaise: PaiseString;
+  status: ContribStatus;
+  placedAt: IsoTimestamp;
+  sentAt: IsoTimestamp | null;
+  confirmedAt: IsoTimestamp | null;
+  voidedAt: IsoTimestamp | null;
+}
+
+/**
+ * A user's aggregate stake on **one** outcome. Totals are *derived* by summing
+ * contributions — there is no stored total. A ₹5,000 bet plus a ₹2,000 top-up is
+ * one position with two contributions, never two positions.
+ */
+export interface Position {
+  id: string;
+  user: UserRef;
+  outcomeId: string;
+  /** `PENDING + SENT + CONFIRMED`, excludes `VOID`. What they've committed to. */
+  totalPaise: PaiseString;
+  /** `CONFIRMED` only. What's actually in the pot. */
+  confirmedPaise: PaiseString;
+  /** `totalPaise - confirmedPaise`. Non-zero drives the red dot. */
+  outstandingPaise: PaiseString;
+  contributions: Contribution[];
+}
+
+export interface Outcome {
+  id: string;
+  label: string;
+  sortOrder: number;
+  /** Counts the same statuses the current `provisional` flag implies. */
+  poolPaise: PaiseString;
+  bettorCount: number;
+  /** Display-only ratio string. `null` when nobody's backed this outcome. */
+  odds: string | null;
+  isWinner: boolean;
+  /** Everything is public — amounts, names, positions. */
+  positions: Position[];
+}
+
+export interface Payout {
+  id: string;
+  user: UserRef;
+  amountPaise: PaiseString;
+  status: PayoutStatus;
+  sentAt: IsoTimestamp | null;
+  confirmedAt: IsoTimestamp | null;
+}
+
+export interface Dispute {
+  id: string;
+  raisedBy: UserRef;
+  reason: string;
+  status: DisputeStatus;
+  createdAt: IsoTimestamp;
+  resolvedAt: IsoTimestamp | null;
+  resolvedBy: UserRef | null;
+}
+
+export interface BetPool {
+  totalPaise: PaiseString;
+  rakePaise: PaiseString;
+  distributablePaise: PaiseString;
+  bettorCount: number;
+}
+
+/** `GET /api/bets/{betId}`. Everything F3 renders comes from here. */
+export interface BetDetail {
+  id: string;
+  roomSlug: string;
+  title: string;
+  description: string | null;
+  resolutionCriteria: string;
+  creator: UserRef;
+  isCreator: boolean;
+  isRoomAdmin: boolean;
+
+  status: BetStatus;
+  /** `true` while `OPEN`. Inherited by everything derived from the pool below. */
+  provisional: boolean;
+  serverTime: IsoTimestamp;
+
+  upiId: string;
+  upiQrUrl: string | null;
+
+  rakeEnabled: boolean;
+  rakeBps: number;
+
+  opensAt: IsoTimestamp;
+  closesAt: IsoTimestamp;
+  reconcileBy: IsoTimestamp;
+  eventAt: IsoTimestamp | null;
+  lockedAt: IsoTimestamp | null;
+  resolvedAt: IsoTimestamp | null;
+  disputeWindowEndsAt: IsoTimestamp | null;
+  voidedAt: IsoTimestamp | null;
+  voidReason: string | null;
+
+  pool: BetPool;
+
+  outcomes: Outcome[];
+  winningOutcomeId: string | null;
+
+  /** Plural — the schema permits hedging across two outcomes of the same bet. */
+  myPositions: Position[];
+  /** `null` when the caller holds no position at all. */
+  myOutstandingPaise: PaiseString | null;
+  /**
+   * What the caller would get **at current odds**. `null` when they hold no
+   * position, or backed an outcome with no path to a return — a different thing
+   * from `"0"`. Inherits `provisional`: while `OPEN` it's a guess that moves every
+   * time anyone else bets.
+   */
+  myProjectedReturnPaise: PaiseString | null;
+
+  payouts: Payout[];
+  /** Newest first. */
+  disputes: Dispute[];
+
+  /** The server's opinion, for rendering only — it re-checks on write. */
+  canPlaceBet: boolean;
+  canDispute: boolean;
+}
+
+/* -------------------------------------------------------------------------- */
 /* Errors                                                                      */
 /* -------------------------------------------------------------------------- */
 
