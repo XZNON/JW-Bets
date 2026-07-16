@@ -56,8 +56,10 @@ Money is **`BigInt` paise**. Never float, never rupees. See Gotchas.
 ### Core entities
 
 ```
-User            id, email, name, image, createdAt
-Room            id, slug, name, createdById, createdAt
+User            id, email, emailVerified, name, image, createdAt
+                # + Auth.js adapter tables: Account, Session, VerificationToken (B3, magic link + DB sessions)
+Room            id, slug, name, inviteToken, createdById, createdAt
+                # inviteToken (B3): the invite is a token, not the bare slug — @unique @default(cuid())
 RoomMember      roomId, userId, role(MEMBER|ADMIN), joinedAt      @@unique([roomId, userId])
 
 Bet             id, roomId, creatorId, title, description,

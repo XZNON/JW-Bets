@@ -83,14 +83,18 @@ enum RoomRole {
 // Identity + rooms
 // ---------------------------------------------------------------------------
 
-/// Auth.js adapter models (Account/Session/VerificationToken) and `emailVerified`
-/// are intentionally NOT here — B3 owns auth and adds them in its own migration.
+/// Auth.js (magic-link, DB sessions) adapter models below — Account/Session/
+/// VerificationToken and `emailVerified` — added by B3 in its own migration, as T0
+/// anticipated ("What T0 did not decide").
 model User {
-  id        String   @id @default(cuid())
-  email     String   @unique
-  name      String?
-  image     String?
-  createdAt DateTime @default(now())
+  id            String    @id @default(cuid())
+  email         String    @unique
+  /// Set by Auth.js once a magic-link sign-in succeeds. Unverified users can exist
+  /// only transiently, between "email sent" and "link clicked".
+  emailVerified DateTime?
+  name          String?
+  image         String?
+  createdAt     DateTime  @default(now())
 
   createdRooms  Room[]        @relation("RoomCreator")
   memberships   RoomMember[]
@@ -100,6 +104,53 @@ model User {
   raisedDisputes   Dispute[]  @relation("DisputeRaiser")
   resolvedDisputes Dispute[]  @relation("DisputeResolver")
   auditLogs     AuditLog[]
+
+  accounts Account[]
+  sessions Session[]
+}
+
+/// Auth.js's PrismaAdapter needs this model present to type-check even though the
+/// email provider never populates it (no OAuth account to link). Standard schema.
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+/// Sessions live in the DB (not JWT) per B3's brief — a session row Auth.js can
+/// revoke server-side, which a stateless JWT can't.
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/// The magic link itself: a hashed token mailed to the user, single-use, short-lived.
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
 }
 
 model Room {
@@ -107,6 +158,11 @@ model Room {
   /// URL-safe and shareable straight into WhatsApp.
   slug        String   @unique
   name        String
+  /// Resolves "What T0 did not decide" #2: the slug is NOT the invite — a member
+  /// list, once someone's in, is worth protecting from a guessed URL, even inside
+  /// a friend group. Opaque, admin-only to read (GET .../invite), checked on join.
+  /// Never rotated by B3; rotation is a future admin action, not required here.
+  inviteToken String   @unique @default(cuid())
   createdById String
   createdAt   DateTime @default(now())
 

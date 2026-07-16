@@ -255,9 +255,16 @@ knows to show "you're not in this one" vs. "you still owe ₹2,000".
 
 ## Auth — B3
 
-Magic link, no passwords, one tap from WhatsApp. Auth.js (NextAuth) owns `/api/auth/*` as a catch-all;
-the frontend uses the Auth.js client helpers (`signIn("email", …)`, `signOut()`) rather than hand-rolling
-these calls.
+Magic link, no passwords, one tap from WhatsApp. Auth.js (NextAuth v5) owns `/api/auth/*` as a
+catch-all; the frontend uses the Auth.js client helpers (`signIn("email", …)`, `signOut()`) rather than
+hand-rolling these calls. Sessions are DB-backed (`Session` table), not JWT.
+
+Implementation note (B3): Auth.js v5's mail provider is `next-auth/providers/nodemailer`, whose
+default id is `"nodemailer"` — B3 overrides it to `id: "email"` so `signIn("email", …)` and
+`/api/auth/signin/email` match this contract exactly rather than the library's default naming.
+`GET /api/auth/session` is served by a literal route (`app/api/auth/session/route.ts`), which Next.js
+prefers over the `[...nextauth]` catch-all for that exact path — that's how its response gets this
+contract's shape instead of Auth.js's default `{ user, expires }`.
 
 ### `GET /api/auth/session`
 
@@ -397,10 +404,9 @@ The link you'd paste into WhatsApp. **Admin only.**
 { "url": "https://jwbets.example/rooms/euros-2028/join?token=8f3c…" }
 ```
 
-> **Open — resolve in B3.** `Room` in PLAN.md has no invite-token field, only `slug`. Either the slug
-> *is* the invite (anyone with the URL joins — a deliberate security choice for a friend group) or B3
-> adds a token column and a migration. The `token` query param above assumes the latter; if B3 chooses
-> slug-only, drop it here and in `/join`. **Whoever decides must update `.agent/PLAN.md` too.**
+**Resolved by B3.** The invite is `Room.inviteToken` (opaque, `@unique @default(cuid())`), not the bare
+slug — a room's slug alone must not be enough to join, so `.agent/PLAN.md`'s `Room` row now carries
+this column. Not rotated by B3; rotation is a future admin action.
 
 **Errors:** `NOT_ADMIN`.
 
@@ -1097,7 +1103,7 @@ collected here so they're hard to miss. Per CLAUDE.md, whoever closes one fixes 
 | # | Gap | Owner |
 | --- | --- | --- |
 | 1 | `Bet` has nowhere to **store locked odds**, which B6 requires never recompute. | B6 |
-| 2 | `Room` has **no invite token** — is the slug the invite, or is there a token? | B3 |
+| 2 | ~~`Room` has **no invite token**~~ — **Resolved by B3**: added `Room.inviteToken`. | B3 |
 | 3 | `Payout` can't distinguish a **win from a refund**, which B8's P&L may need. | B7/B8 |
 
 Auth.js's `Account` / `Session` / `VerificationToken` tables and `User.emailVerified` are deliberately
