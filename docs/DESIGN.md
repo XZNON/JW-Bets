@@ -182,7 +182,33 @@ All at [`/kitchen-sink`](../app/kitchen-sink/page.tsx).
 | `<Countdown to serverTime>` | Live, relative **and** absolute. All four of a bet's timestamps. |
 | `<StatusBadge status>` | Every `BetStatus`. |
 | `BET_STATUS_COPY` | The label + one-line meaning per status. **Use these words** — a status that reads "Reconciling" on one screen and "Closed" on the next is two states to a user. |
-| `<AppShell>` | Wordmark, room switcher, auth state. Takes plain props; hand it real session data from a server component. |
+| `<AppShell>` | Wordmark, room switcher, auth state. Takes plain props; hand it real session data from a server component. `signInAction={false}` drops the header's sign-in link, for the sign-in screen itself. |
+
+Added by F2:
+
+| Component | Notes |
+| --- | --- |
+| `<EmptyState>` | Title, one-sentence body, up to two actions. Dashed box — an empty board is the emptiest provisional thing there is. |
+| `<ErrorState>` | Renders the API's **own `message`** (it's human-readable and safe to show). Omit `onRetry` where a retry can't help — `FORBIDDEN` won't fix itself on a second tap. |
+| `<Skeleton>` / `<SkeletonRows>` | Chalk on the slate, not a spinner. `SkeletonRows` carries the `aria-busy` + one live "Loading…" so a reader hears it once, not per row. |
+| `<CopyButton value>` | Copy with proof it worked, and a real failure path (the clipboard API is absent on an insecure origin). **F4: this is your tap-to-copy UPI ID.** |
+| `<RoleBadge role>` | Admin only; `MEMBER` renders nothing. Not brass — admin is a job, not a rank. |
+| `<Input>` | shadcn's, themed. `h-11` and `text-base` — under 16px iOS zooms on focus, which is a horizontal scroll. |
+| `<Button size="touch">` | 44px. shadcn's scale tops out at `h-9`, which is a desktop toolbar's number, not a thumb's. |
+| `useAsync(fn, key)` | `hooks/use-async.ts`. One read → `loading | ready | error` + `retry`, so the three states are the same shape on every screen. `error` is always an `ApiError`, so you can branch on `.code`. |
+
+### Where the data comes from (until I1)
+
+F2 built the mock seam the frontend track runs on:
+
+- **`types/api.ts`** — hand-written mirrors of `docs/API.md`. The JSON in that file is the source, not
+  the Prisma model. F3–F6 extend it with the bet-detail, contribution and payout shapes.
+- **`mocks/api.ts`** — one function per endpoint, returning API.md's exact JSON and rejecting with an
+  `ApiError` carrying the contract's `code`. **I1 replaces each body with a `fetch` and keeps every
+  signature.** Screens import from here and nowhere else.
+- **`?mock=loading|empty|error`** on any screen forces that state in a browser, with no database. Use
+  it when you build a screen's non-happy states — a state you can only reach by commenting out a line
+  is a state nobody reviews.
 
 ### `<Money>` — the rules
 
@@ -229,6 +255,23 @@ can't drift with the host's ICU data"), and it means server and client can't dis
 mismatch to suppress. India is UTC+5:30 with no DST, so the whole timezone problem is one constant.
 
 ---
+
+## One toolchain trap — write `’`, never `&rsquo;`
+
+**A JSX text node containing an HTML entity loses its leading space.** Found in F2, verified against
+the DOM, not a theory:
+
+```jsx
+the <Code>X</Code> word, entity here&rsquo;s one.   →  "the Xword, entity here’s one"   ✗
+the <Code>X</Code> word, literal ’ apostrophe.     →  "the X word, literal ’ apostrophe" ✓
+```
+
+It's an SWC/Turbopack quirk and it is silent — it costs a *space*, so it survives review and shows up
+as `dave@example.comis on the books` on a real screen. It bites this app hard because the voice is
+full of apostrophes.
+
+So: **type the character** (`’ ‘ “ ” — …`). ESLint's `react/no-unescaped-entities` only bans literal
+`'` `"` `>` `}`, so the typographic ones are legal and were never the reason to reach for an entity.
 
 ## The quality floor
 

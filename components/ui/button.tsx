@@ -32,6 +32,14 @@ const buttonVariants = cva(
         "icon-sm":
           "size-7 rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg",
         "icon-lg": "size-9",
+        /**
+         * Added by F2. shadcn's scale tops out at h-9, which is fine for a desktop
+         * toolbar and too small for the only device this app has: one-handed, at
+         * 390px, in a pub (docs/DESIGN.md). 44px is the thumb target, so it's a
+         * variant here rather than an `h-11` bolted onto every call site.
+         */
+        touch: "h-11 gap-2 px-4 text-sm has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3",
+        "icon-touch": "size-11",
       },
     },
     defaultVariants: {

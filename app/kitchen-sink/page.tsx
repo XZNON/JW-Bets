@@ -1,9 +1,14 @@
 import { AppShell } from "@/components/app-shell";
+import { CopyButton } from "@/components/copy-button";
 import { Countdown } from "@/components/countdown";
 import { Money } from "@/components/money";
 import { Odds } from "@/components/odds";
 import { Figure, ProvisionalNote, ProvisionalTag } from "@/components/provisional";
+import { RoleBadge } from "@/components/role-badge";
+import { EmptyState, ErrorState, Skeleton, SkeletonRows } from "@/components/states";
 import { BET_STATUS_COPY, StatusBadge, type BetStatus } from "@/components/status-badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 
 /**
  * Every component, every state. This route exists so F2–F6 can see what already
@@ -271,7 +276,7 @@ export default async function KitchenSink() {
               to={new Date(now + 20 * HOUR).toISOString()}
               serverTime={serverTime}
             />
-            <Caption>All four of a bet&rsquo;s timestamps use the same component.</Caption>
+            <Caption>All four of a bet’s timestamps use the same component.</Caption>
           </Panel>
         </Section>
 
@@ -314,6 +319,128 @@ export default async function KitchenSink() {
               </p>
             </AppShell>
           </div>
+          <div className="overflow-hidden rounded-md border border-rule">
+            <AppShell user={null} signInAction={false}>
+              <p className="font-sans text-xs text-chalk-dim">
+                <Code>signInAction={"{false}"}</Code> — for the sign-in screen itself, where the
+                link would point at the page you’re already on.
+              </p>
+            </AppShell>
+          </div>
+        </Section>
+
+        {/* ------------------------------------------------------------------ */}
+        {/* Added by F2. -------------------------------------------------------*/}
+        <Section
+          title="Empty, error, loading"
+          note="The quality floor: an error says what happened and what to do, and an empty room invites you to put a bet up. Never a spinner and a shrug."
+        >
+          <Caption>
+            Empty is drawn as a dashed box on purpose — an empty board is the emptiest provisional
+            thing there is, so it speaks the same language as a chalked number.
+          </Caption>
+          <EmptyState
+            title="Nothing on the board"
+            body="Quiet room. Put something up — two outcomes, a closing time, and what counts as the answer. It doesn’t have to be football."
+            action={{ label: "Put a bet up", href: "#" }}
+            secondary={{ label: "Get people in", href: "#" }}
+          />
+          <EmptyState
+            title="No rooms yet"
+            body="A room is just a group and its bets. Start one and send the link round."
+            action={{ label: "Start a room", href: "#" }}
+          />
+
+          <Caption>
+            Error renders the API’s own <Code>message</Code> — it’s human-readable and
+            safe to show (API.md), so don’t paraphrase it into something vaguer at the call
+            site. No retry where a retry can’t help: <Code>FORBIDDEN</Code> won’t fix
+            itself on a second tap.
+          </Caption>
+          <ErrorState message="We couldn’t reach the book. Check your connection and try again." />
+          <ErrorState
+            message="Only an admin can hand out the invite link."
+            action={{ label: "Back to the room", href: "#" }}
+          />
+
+          <Caption>Loading is chalk on the slate, not a spinner. It stops dead under reduced motion.</Caption>
+          <SkeletonRows rows={3} />
+          <Panel>
+            <Eyebrow>Skeleton — for a bespoke shape</Eyebrow>
+            <Skeleton className="h-8 w-48" />
+            <Skeleton className="h-4 w-32" />
+          </Panel>
+        </Section>
+
+        {/* ------------------------------------------------------------------ */}
+        <Section
+          title="Inputs and buttons"
+          note="h-11 everywhere: one device, one thumb. The `touch` button size and the input are sized to match."
+        >
+          <Panel>
+            <Eyebrow>Input</Eyebrow>
+            <Input placeholder="you@example.com" className="w-full" />
+            <Input defaultValue="Euros 2028" className="w-full" />
+            <Input aria-invalid defaultValue="not-an-email" className="w-full" />
+            <p className="font-sans text-xs text-sindoor">That doesn’t look like an email address.</p>
+            <Input disabled placeholder="Disabled" className="w-full" />
+            <Caption>
+              text-base, not text-sm: iOS Safari zooms the viewport on focus for anything under
+              16px, and that zoom is a horizontal scroll the floor says never happens.
+            </Caption>
+          </Panel>
+
+          <Panel>
+            <Eyebrow>Button — size=&quot;touch&quot;</Eyebrow>
+            <div className="flex flex-wrap gap-2">
+              <Button size="touch">Send me a link</Button>
+              <Button size="touch" variant="outline">
+                Try again
+              </Button>
+              <Button size="touch" variant="ghost" className="text-chalk">
+                Use a different address
+              </Button>
+              <Button size="touch" disabled>
+                Nothing typed yet
+              </Button>
+            </div>
+            <Caption>
+              Note what isn’t here: a brass button. Brass is only ever a number that’s
+              actually true.
+            </Caption>
+          </Panel>
+        </Section>
+
+        {/* ------------------------------------------------------------------ */}
+        <Section
+          title="Copy, and who's who"
+          note="The invite link is the app's front door — it gets pasted into WhatsApp, so a silent copy failure means someone never gets in and nobody finds out why."
+        >
+          <Panel>
+            <Eyebrow>CopyButton</Eyebrow>
+            <CopyButton value="https://jwbets.example/rooms/euros-2028/join?token=8f3ca41d9e7b45a2b60c" label="Copy invite link" />
+            <CopyButton value="dave@okhdfcbank" label="dave@okhdfcbank" variant="outline" />
+            <Caption>
+              Tap it — it goes moss and says “Copied”, then falls back after two
+              seconds. On an insecure origin the clipboard API isn’t there at all, and it
+              says so instead of lying. F4 wants this for the UPI ID.
+            </Caption>
+          </Panel>
+
+          <Panel>
+            <Eyebrow>RoleBadge</Eyebrow>
+            <div className="flex flex-wrap items-center gap-2">
+              <RoleBadge role="ADMIN" />
+              <span className="font-sans text-xs text-chalk-dim">
+                MEMBER renders nothing — everyone in the room is one, and saying so on eighteen
+                rows is noise.
+              </span>
+            </div>
+            <Caption>
+              Deliberately not brass. Admin is a job, not a rank; a room full of gold badges would
+              spend the loudest colour in the system on an org chart.
+            </Caption>
+          </Panel>
         </Section>
 
         {/* ------------------------------------------------------------------ */}
@@ -329,7 +456,7 @@ export default async function KitchenSink() {
             <Eyebrow>Body — Instrument Sans</Eyebrow>
             <p className="max-w-prose font-sans text-sm leading-relaxed text-chalk">
               Counts if he sends any message to Priya before 25 Dec, 11:59 pm. Screenshot required.
-              A like on a story doesn&rsquo;t count and you know it.
+              A like on a story doesn’t count and you know it.
             </p>
             <Caption>Everything you read as a sentence. Labels, buttons, criteria.</Caption>
           </Panel>
@@ -341,8 +468,8 @@ export default async function KitchenSink() {
               <span>₹1,23,45,678</span>
             </div>
             <Caption>
-              Every number, amount and timestamp. Tabular figures, so columns line up on F3&rsquo;s
-              outcome table and F5&rsquo;s 20-row reconcile screen.
+              Every number, amount and timestamp. Tabular figures, so columns line up on F3’s
+              outcome table and F5’s 20-row reconcile screen.
             </Caption>
           </Panel>
         </Section>

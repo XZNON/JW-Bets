@@ -37,10 +37,22 @@ export interface AppShellProps {
   currentRoomSlug?: string;
   /** `null` when signed out. */
   user?: ShellUser | null;
+  /**
+   * Signed-out only: show the header's "Sign in" link. Off for the sign-in screen
+   * itself, where it would be a button linking to the page you're already on.
+   * (Added by F2.)
+   */
+  signInAction?: boolean;
   children: React.ReactNode;
 }
 
-export function AppShell({ rooms = [], currentRoomSlug, user, children }: AppShellProps) {
+export function AppShell({
+  rooms = [],
+  currentRoomSlug,
+  user,
+  signInAction = true,
+  children,
+}: AppShellProps) {
   const currentRoom = rooms.find((r) => r.slug === currentRoomSlug);
 
   return (
@@ -63,12 +75,14 @@ export function AppShell({ rooms = [], currentRoomSlug, user, children }: AppShe
             {user ? (
               <UserMenu user={user} />
             ) : (
-              <Link
-                href="/signin"
-                className="rounded-sm font-sans text-sm font-medium text-chalk hover:text-bone"
-              >
-                Sign in
-              </Link>
+              signInAction && (
+                <Link
+                  href="/signin"
+                  className="rounded-sm font-sans text-sm font-medium text-chalk hover:text-bone"
+                >
+                  Sign in
+                </Link>
+              )
             )}
           </div>
         </div>
