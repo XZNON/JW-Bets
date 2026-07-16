@@ -19,13 +19,8 @@ import {
   type BetStatus,
   type LifecycleBet,
 } from "./lifecycle";
-import {
-  computeOdds,
-  INDICATIVE_STATUSES,
-  FINAL_STATUSES,
-  type ContributionStatus,
-  type PoolContribution,
-} from "./pool";
+import { computeOdds, INDICATIVE_STATUSES, FINAL_STATUSES } from "./pool";
+import { getBetPositions, positionTotals, toPositionDto, toPoolContributions } from "./contributions";
 
 /* -------------------------------------------------------------------------- */
 /* Input parsing + validation                                                 */
@@ -285,62 +280,6 @@ export async function getBetOrThrow(betId: string) {
 }
 
 type BetWithRelations = Awaited<ReturnType<typeof getBetOrThrow>>;
-
-async function getBetPositions(betId: string) {
-  return prisma.position.findMany({
-    where: { betId },
-    include: {
-      user: { select: { id: true, name: true, image: true } },
-      contributions: { orderBy: { placedAt: "asc" } },
-    },
-    orderBy: { createdAt: "asc" },
-  });
-}
-
-type BetPosition = Awaited<ReturnType<typeof getBetPositions>>[number];
-
-function positionTotals(position: BetPosition) {
-  let totalPaise = 0n;
-  let confirmedPaise = 0n;
-  for (const c of position.contributions) {
-    if (c.status === "VOID") continue;
-    totalPaise += c.amountPaise;
-    if (c.status === "CONFIRMED") confirmedPaise += c.amountPaise;
-  }
-  return { totalPaise, confirmedPaise, outstandingPaise: totalPaise - confirmedPaise };
-}
-
-function toPositionDto(position: BetPosition) {
-  const totals = positionTotals(position);
-  return {
-    id: position.id,
-    user: position.user,
-    outcomeId: position.outcomeId,
-    totalPaise: totals.totalPaise.toString(),
-    confirmedPaise: totals.confirmedPaise.toString(),
-    outstandingPaise: totals.outstandingPaise.toString(),
-    contributions: position.contributions.map((c) => ({
-      id: c.id,
-      amountPaise: c.amountPaise.toString(),
-      status: c.status,
-      placedAt: c.placedAt.toISOString(),
-      sentAt: c.sentAt?.toISOString() ?? null,
-      confirmedAt: c.confirmedAt?.toISOString() ?? null,
-      voidedAt: c.voidedAt?.toISOString() ?? null,
-    })),
-  };
-}
-
-function toPoolContributions(positions: BetPosition[]): PoolContribution[] {
-  return positions.flatMap((p) =>
-    p.contributions.map((c) => ({
-      userId: p.userId,
-      outcomeId: p.outcomeId,
-      amountPaise: c.amountPaise,
-      status: c.status as ContributionStatus,
-    })),
-  );
-}
 
 /* -------------------------------------------------------------------------- */
 /* Response assembly                                                         */
