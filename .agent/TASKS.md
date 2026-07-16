@@ -71,7 +71,7 @@ shallow review on `lib/pool.ts` is how money goes missing.
 | B1     | backend  | Pool math engine (pure)              | T0         | [x]  |
 | B2     | backend  | Lifecycle state machine (pure)       | T0         | [x]  |
 | B3     | backend  | Auth + rooms + membership            | T0         | [x]  |
-| B4     | backend  | Bet CRUD + outcomes                  | B2, B3     | [ ]  |
+| B4     | backend  | Bet CRUD + outcomes                  | B2, B3     | [x]  |
 | B5     | backend  | Placing bets + contributions         | B1, B4     | [ ]  |
 | B6     | backend  | Reconcile + lock + resolve + payouts | B5         | [ ]  |
 | B7     | backend  | Disputes + void/refund               | B6         | [ ]  |

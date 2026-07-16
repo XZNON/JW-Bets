@@ -506,6 +506,12 @@ Rules the UI should enforce up front and the server enforces regardless:
 
 **The main screen.** Everything F3 renders comes from here.
 
+**Resolved by B4:** a `DRAFT`'s terms aren't public until publish ("After this, the terms are public
+and binding" below) — so a room member who isn't the bet's creator gets `NOT_FOUND` for a `DRAFT`, same
+as a stranger would for any hidden resource. The creator always sees their own draft. This applies to
+both this endpoint and `GET /api/rooms/{slug}/bets` (a `DRAFT` is simply absent from another member's
+list).
+
 **200**
 
 ```json
