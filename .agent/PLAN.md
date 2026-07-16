@@ -1,0 +1,219 @@
+# JW Bets — Technical Plan
+
+Read [IDEA.md](./IDEA.md) first. This document assumes those decisions and does not re-argue them.
+
+---
+
+## Stack
+
+| Layer    | Choice                          | Why                                                        |
+| -------- | ------------------------------- | ---------------------------------------------------------- |
+| Framework| Next.js (App Router, TypeScript)| One repo, one deploy; `/api` is a clean session boundary   |
+| DB       | Postgres (Neon or Supabase)     | Free tier is ample for 20 people; real transactions        |
+| ORM      | Prisma                          | Typed schema, migrations, `BigInt` for money               |
+| Auth     | Auth.js (NextAuth) email provider| Magic link, no passwords, one tap from WhatsApp           |
+| UI       | Tailwind + shadcn/ui            | Mobile-first, fast, no design bikeshedding                 |
+| Tests    | Vitest                          | Pool math is pure and must be tested hard                  |
+| Deploy   | Vercel                          | Zero-config for this stack                                 |
+
+**Phone-first.** People place bets at the pub, not at a desk. Every screen is designed at 390px and
+scaled up, never the reverse.
+
+---
+
+## Architecture
+
+```
+jw-bets/
+  app/
+    (auth)/               # magic link sign-in
+    rooms/[roomSlug]/     # room shell, bet list, leaderboard
+      bets/[betId]/       # bet detail — the main screen
+    api/                  # route handlers (backend sessions own this)
+  lib/
+    pool.ts               # THE ENGINE — pure, no DB, no framework
+    lifecycle.ts          # bet state machine — pure
+    money.ts              # paise formatting/parsing
+    db.ts                 # prisma client singleton
+  prisma/
+    schema.prisma
+  docs/
+    API.md                # contract between backend + frontend sessions (T0)
+    DESIGN.md             # design direction + token system (F1)
+  test/
+```
+
+**The critical boundary:** `lib/pool.ts` and `lib/lifecycle.ts` are **pure functions**. No Prisma, no
+`fetch`, no `Date.now()` — time is always passed in. This is what makes the money math testable and is
+non-negotiable.
+
+---
+
+## Data model
+
+Money is **`BigInt` paise**. Never float, never rupees. See Gotchas.
+
+### Core entities
+
+```
+User            id, email, name, image, createdAt
+Room            id, slug, name, createdById, createdAt
+RoomMember      roomId, userId, role(MEMBER|ADMIN), joinedAt      @@unique([roomId, userId])
+
+Bet             id, roomId, creatorId, title, description,
+                resolutionCriteria,           # what counts as the answer — set up front
+                upiId, upiQrUrl,              # creator's, per-bet
+                rakeEnabled(false), rakeBps(0),
+                opensAt, closesAt, reconcileBy, eventAt,
+                status, lockedAt, resolvedAt, winningOutcomeId,
+                disputeWindowEndsAt, voidedAt, voidReason
+
+Outcome         id, betId, label, sortOrder                        @@unique([betId, label])
+
+Position        id, betId, userId, outcomeId                       @@unique([betId, userId, outcomeId])
+                # the aggregate. A user's total on one outcome.
+
+Contribution    id, positionId, amountPaise, status,
+                placedAt, sentAt, confirmedAt, voidedAt
+                # ONE UPI TRANSFER. Top-ups are new rows, not mutations.
+
+Payout          id, betId, userId, amountPaise, status, sentAt, confirmedAt
+Dispute         id, betId, raisedById, reason, status, createdAt, resolvedAt, resolvedById
+AuditLog        id, betId, actorId, action, payload(Json), createdAt
+```
+
+### Why Contribution is separate from Position
+
+A top-up is a **separate UPI transfer** and needs its own confirmation. Modelling each transfer as an
+immutable row buys three things:
+
+1. **Partial voiding falls out for free.** Paid the ₹5,000 but not the ₹2,000 top-up? Only the ₹2,000
+   voids. The position survives at ₹5,000. This is correct behaviour and you get it without special-casing.
+2. **Audit trail.** Money apps need an append-only record, not a mutable balance.
+3. **Position total is derived**, never stored: `sum(contributions where status = CONFIRMED)`.
+
+### Enums
+
+```
+BetStatus       DRAFT → OPEN → CLOSED → LOCKED → RESOLVED → SETTLED
+                            ↘ VOID (from any pre-SETTLED state)
+                                       ↘ DISPUTED → (back to RESOLVED | VOID)
+
+ContribStatus   PENDING → SENT → CONFIRMED
+                       ↘ VOID          (unpaid at reconcileBy, or bet voided)
+
+PayoutStatus    PENDING → SENT → CONFIRMED
+DisputeStatus   OPEN → UPHELD | REJECTED
+```
+
+---
+
+## Lifecycle
+
+The whole product is this state machine. `lib/lifecycle.ts` owns it.
+
+| Status     | Meaning                          | Who acts        | What's allowed                         |
+| ---------- | -------------------------------- | --------------- | -------------------------------------- |
+| `DRAFT`    | Being written                    | creator         | edit everything                        |
+| `OPEN`     | `opensAt` passed, taking bets    | anyone in room  | place, top up, pay, confirm            |
+| `CLOSED`   | `closesAt` passed — no new money | creator         | **reconcile only**; unpaid → VOID      |
+| `LOCKED`   | Reconciled. **Odds are real.**   | nobody          | wait for the event                     |
+| `RESOLVED` | Winner declared — *provisional*  | pool members    | dispute window open                    |
+| `SETTLED`  | All payouts confirmed            | —               | terminal                               |
+| `DISPUTED` | Frozen by a flag                 | room admin      | uphold → VOID, reject → back to RESOLVED |
+| `VOID`     | Refund everyone                  | —               | terminal                               |
+
+Transitions are driven by **time + explicit action**, never by cron alone. A status is computed from
+`(stored status, now)` so a bet whose `closesAt` has passed reads as `CLOSED` even if nothing ran.
+Manual close and reopen are creator actions; reopen is only legal `CLOSED → OPEN` before lock.
+
+---
+
+## The money math
+
+`lib/pool.ts`. Pure. This is the part that must be exactly right.
+
+### Odds
+
+```
+pool          = Σ contributions across all outcomes
+rake          = rakeEnabled ? pool * rakeBps / 10000 : 0
+distributable = pool - rake
+odds(outcome) = distributable / Σ(outcome)          # decimal odds
+```
+
+**Indicative odds** (while OPEN) count `PENDING + SENT + CONFIRMED`. Decorative. Label them.
+**Final odds** (at LOCK) count `CONFIRMED` only. These are the real ones.
+
+The same function computes both — it takes the set of statuses to include. Don't write it twice.
+
+### Payouts
+
+```
+payout(user) = distributable * stake(user) / Σ(winning outcome)
+```
+
+**Rounding is a correctness issue, not a detail.** Integer division loses paise, and lost paise means
+the creator pays out less than they hold, or more. Use the **largest-remainder method**:
+
+1. Compute each payout as an exact rational.
+2. Floor each to paise.
+3. Distribute the leftover paise, one each, to the largest fractional remainders (ties → lowest userId,
+   so it's deterministic and testable).
+
+**Invariant, must be a test:** `Σ payouts == distributable`, exactly, always. Property-test it with
+random pools.
+
+### Edge cases — all of these are real, none are hypothetical
+
+| Case                              | Behaviour                                              |
+| --------------------------------- | ------------------------------------------------------ |
+| Nobody backed the winning outcome | **VOID, refund everyone.** Refunds ignore rake.        |
+| Only one outcome had money, wins  | Everyone gets their stake back minus rake. Legal, dull.|
+| Winning pool = whole pool         | Same as above.                                         |
+| One bettor total                  | Refund. A pool of one isn't a bet.                     |
+| All contributions void at lock    | VOID.                                                  |
+| Rake > 0 on a refund              | Rake is **not** taken on refunds. Void = made whole.   |
+
+---
+
+## Invariants
+
+Enforce in code, assert in tests:
+
+1. Money is `BigInt` paise. No float touches a rupee value, ever.
+2. `Σ payouts == distributable` exactly.
+3. A `CONFIRMED` contribution is immutable. Corrections are new rows, not edits.
+4. No new contributions after `closesAt`. Server-time authoritative, never trust the client clock.
+5. Odds displayed while `OPEN` are always rendered as provisional.
+6. A creator cannot resolve past a `DISPUTED` freeze.
+7. Every state transition writes an `AuditLog` row.
+
+---
+
+## Build order
+
+```
+        ┌─────────────┐
+        │  T0  Schema │  ← both tracks branch from here
+        │   + API.md  │
+        └──────┬──────┘
+        ┌──────┴──────┐
+   BACKEND        FRONTEND
+   B1 → B2 → B3 → B4 → B5 → B6      F1 → F2 → F3 → F4 → F5
+```
+
+**T0 is the contract.** It defines the schema and `docs/API.md` so both tracks can run in parallel —
+frontend builds against mocks, backend fills them in. Nothing else starts until T0 lands.
+
+**B1 (pool engine) comes before any API work.** It's pure, it has no dependencies, and everything else
+is worthless if it's wrong.
+
+See [TASKS.md](./TASKS.md) for session-sized units.
+
+---
+
+## Deferred
+
+Explicitly not in the first build: creator reputation stats, push notifications, recurring/season-long
+bets, CSV export, multi-currency, any payment integration.

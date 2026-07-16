@@ -1,0 +1,336 @@
+// JW Bets — data model.
+//
+// This implements the model in .agent/PLAN.md. Read that first; it explains WHY,
+// and this file deliberately does not re-argue it.
+//
+// Two rules that this schema exists to enforce:
+//
+//   1. Money is BigInt paise. Never float, never rupees. Every amount field is
+//      `BigInt` and named `...Paise` so a float can't sneak in unnoticed.
+//   2. A Contribution is ONE UPI transfer and is immutable once CONFIRMED.
+//      Top-ups are new Contribution rows, never mutations of a Position.
+//      A Position's total is DERIVED: sum(contributions where status=CONFIRMED).
+//      There is deliberately no `totalPaise` column on Position — a stored total
+//      is a second source of truth, and partial voiding depends on the sum.
+//
+// Prisma 7 notes: the generator provider is `prisma-client` (not `prisma-client-js`)
+// and `output` is mandatory. The datasource carries no `url` — that lives in
+// prisma.config.ts.
+
+generator client {
+  provider = "prisma-client"
+
+  // NOT `app/generated/...` as Prisma's docs suggest: `app/` is Next's route space
+  // and is frontend-owned per PLAN.md's ownership split. Generated backend code
+  // belongs in backend-owned `lib/`, next to db.ts. Gitignored; postinstall regenerates.
+  output = "../lib/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+/// DRAFT → OPEN → CLOSED → LOCKED → RESOLVED → SETTLED
+///              ↘ VOID (from any pre-SETTLED state)
+///                         ↘ DISPUTED → (back to RESOLVED | VOID)
+///
+/// Status is COMPUTED from (stored status, now) by lib/lifecycle.ts — never set by
+/// cron. A bet past closesAt reads CLOSED even if no job ran.
+enum BetStatus {
+  DRAFT
+  OPEN
+  CLOSED
+  LOCKED
+  RESOLVED
+  SETTLED
+  DISPUTED
+  VOID
+}
+
+/// PENDING → SENT → CONFIRMED
+///        ↘ VOID   (unpaid at reconcileBy, or bet voided)
+enum ContribStatus {
+  PENDING
+  SENT
+  CONFIRMED
+  VOID
+}
+
+/// PENDING → SENT → CONFIRMED
+/// Creator marks SENT; the WINNER marks CONFIRMED. Never the creator.
+enum PayoutStatus {
+  PENDING
+  SENT
+  CONFIRMED
+}
+
+enum DisputeStatus {
+  OPEN
+  UPHELD
+  REJECTED
+}
+
+enum RoomRole {
+  MEMBER
+  ADMIN
+}
+
+// ---------------------------------------------------------------------------
+// Identity + rooms
+// ---------------------------------------------------------------------------
+
+/// Auth.js adapter models (Account/Session/VerificationToken) and `emailVerified`
+/// are intentionally NOT here — B3 owns auth and adds them in its own migration.
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String?
+  image     String?
+  createdAt DateTime @default(now())
+
+  createdRooms  Room[]        @relation("RoomCreator")
+  memberships   RoomMember[]
+  createdBets   Bet[]         @relation("BetCreator")
+  positions     Position[]
+  payouts       Payout[]
+  raisedDisputes   Dispute[]  @relation("DisputeRaiser")
+  resolvedDisputes Dispute[]  @relation("DisputeResolver")
+  auditLogs     AuditLog[]
+}
+
+model Room {
+  id          String   @id @default(cuid())
+  /// URL-safe and shareable straight into WhatsApp.
+  slug        String   @unique
+  name        String
+  createdById String
+  createdAt   DateTime @default(now())
+
+  createdBy User         @relation("RoomCreator", fields: [createdById], references: [id])
+  members   RoomMember[]
+  bets      Bet[]
+
+  @@index([createdById])
+}
+
+model RoomMember {
+  id       String   @id @default(cuid())
+  roomId   String
+  userId   String
+  role     RoomRole @default(MEMBER)
+  joinedAt DateTime @default(now())
+
+  room Room @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, userId])
+  @@index([userId])
+}
+
+// ---------------------------------------------------------------------------
+// Bets
+// ---------------------------------------------------------------------------
+
+model Bet {
+  id     String @id @default(cuid())
+  roomId String
+  /// Wears five hats: sets terms, bets in their own pool, holds the money,
+  /// judges the outcome, pays out. See IDEA.md "What escrow cost us".
+  creatorId String
+
+  title       String
+  description String?
+  /// Required by B4. What counts as the answer, agreed UP FRONT.
+  /// This is the single thing that prevents the argument at resolution.
+  resolutionCriteria String
+
+  /// The creator's own UPI details, per-bet. The site never touches money.
+  upiId    String?
+  upiQrUrl String?
+
+  /// Rake exists but is OFF by default, and is a per-bet toggle. Basis points,
+  /// so Int — this is a rate, not an amount, and never becomes a float.
+  /// Rake is NOT taken on refunds: void means everyone is made whole.
+  rakeEnabled Boolean @default(false)
+  rakeBps     Int     @default(0)
+
+  /// The lifecycle is: opensAt → closesAt (no new money) → reconcileBy (unpaid
+  /// contributions void, pool locks, odds become real) → eventAt.
+  /// Server time is authoritative for all of these.
+  opensAt     DateTime
+  closesAt    DateTime
+  reconcileBy DateTime
+  eventAt     DateTime?
+
+  status BetStatus @default(DRAFT)
+
+  /// Set when the pool locks. From here the odds are real and never recompute.
+  lockedAt         DateTime?
+  winningOutcomeId String?
+
+  disputeWindowEndsAt DateTime?
+  voidedAt            DateTime?
+  voidReason          String?
+  resolvedAt          DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  room          Room       @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  creator       User       @relation("BetCreator", fields: [creatorId], references: [id])
+  /// Two relations to Outcome, so both need names or Prisma can't disambiguate.
+  outcomes      Outcome[]  @relation("BetOutcomes")
+  winningOutcome Outcome?  @relation("BetWinningOutcome", fields: [winningOutcomeId], references: [id])
+  positions     Position[]
+  payouts       Payout[]
+  disputes      Dispute[]
+  auditLogs     AuditLog[]
+
+  @@index([roomId])
+  @@index([creatorId])
+  @@index([status])
+}
+
+model Outcome {
+  id        String @id @default(cuid())
+  betId     String
+  label     String
+  sortOrder Int    @default(0)
+
+  bet       Bet        @relation("BetOutcomes", fields: [betId], references: [id], onDelete: Cascade)
+  wonBets   Bet[]      @relation("BetWinningOutcome")
+  positions Position[]
+
+  @@unique([betId, label])
+  @@index([betId])
+}
+
+// ---------------------------------------------------------------------------
+// Money in
+// ---------------------------------------------------------------------------
+
+/// A user's aggregate stake on ONE outcome of one bet.
+///
+/// The unique is on (betId, userId, outcomeId), NOT (betId, userId) — so one user
+/// may hold positions on two outcomes of the same bet. IDEA.md: "the schema allows
+/// it. Never discussed whether the UI should." That question stays open here.
+///
+/// Note the absence of a total column. Totals are summed from contributions.
+model Position {
+  id        String @id @default(cuid())
+  betId     String
+  userId    String
+  outcomeId String
+
+  createdAt DateTime @default(now())
+
+  bet           Bet            @relation(fields: [betId], references: [id], onDelete: Cascade)
+  user          User           @relation(fields: [userId], references: [id])
+  outcome       Outcome        @relation(fields: [outcomeId], references: [id], onDelete: Cascade)
+  contributions Contribution[]
+
+  @@unique([betId, userId, outcomeId])
+  @@index([betId])
+  @@index([userId])
+  @@index([outcomeId])
+}
+
+/// ONE UPI transfer. Append-only.
+///
+/// A top-up is a separate transfer needing its own confirmation, so it is a new
+/// row — never an edit. This is what makes partial voiding fall out for free:
+/// paid the ₹5,000 but not the ₹2,000 top-up, and only the ₹2,000 voids.
+///
+/// A CONFIRMED row is IMMUTABLE. Corrections are new rows plus an AuditLog entry.
+model Contribution {
+  id         String        @id @default(cuid())
+  positionId String
+  amountPaise BigInt
+  status     ContribStatus @default(PENDING)
+
+  placedAt    DateTime  @default(now())
+  /// Bettor claims they've paid. A claim, not proof.
+  sentAt      DateTime?
+  /// Creator eyeballed their UPI notifications and confirmed. Now it's real money.
+  confirmedAt DateTime?
+  voidedAt    DateTime?
+
+  position Position @relation(fields: [positionId], references: [id], onDelete: Cascade)
+
+  @@index([positionId])
+  @@index([status])
+}
+
+// ---------------------------------------------------------------------------
+// Money out
+// ---------------------------------------------------------------------------
+
+/// Generated by lib/pool.ts computePayouts after the dispute window closes.
+/// Invariant: sum(payouts) == distributable, EXACTLY. Asserted before commit.
+model Payout {
+  id          String       @id @default(cuid())
+  betId       String
+  userId      String
+  amountPaise BigInt
+  status      PayoutStatus @default(PENDING)
+
+  /// Creator marks sent...
+  sentAt      DateTime?
+  /// ...but the WINNER confirms receipt. Otherwise people confirm their own debts paid.
+  confirmedAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  bet  Bet  @relation(fields: [betId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([betId])
+  @@index([userId])
+  @@index([status])
+}
+
+// ---------------------------------------------------------------------------
+// Trust backstop
+// ---------------------------------------------------------------------------
+
+/// Nobody should ever be sole judge of money they are personally holding.
+/// A flag freezes payout and escalates to the room admin.
+model Dispute {
+  id           String        @id @default(cuid())
+  betId        String
+  raisedById   String
+  reason       String
+  status       DisputeStatus @default(OPEN)
+  createdAt    DateTime      @default(now())
+  resolvedAt   DateTime?
+  resolvedById String?
+
+  bet        Bet   @relation(fields: [betId], references: [id], onDelete: Cascade)
+  raisedBy   User  @relation("DisputeRaiser", fields: [raisedById], references: [id])
+  resolvedBy User? @relation("DisputeResolver", fields: [resolvedById], references: [id])
+
+  @@index([betId])
+  @@index([raisedById])
+  @@index([status])
+}
+
+/// Every state transition writes one of these (PLAN.md invariant 7).
+/// The app's only real power is memory and visibility — this is that memory.
+model AuditLog {
+  id        String   @id @default(cuid())
+  betId     String?
+  actorId   String?
+  action    String
+  payload   Json?
+  createdAt DateTime @default(now())
+
+  bet   Bet?  @relation(fields: [betId], references: [id], onDelete: Cascade)
+  actor User? @relation(fields: [actorId], references: [id])
+
+  @@index([betId])
+  @@index([actorId])
+}
