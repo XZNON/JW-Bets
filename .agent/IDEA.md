@@ -155,3 +155,7 @@ Not blocking, but undecided:
   whether the UI should.
 - **Postponed events.** Reopen exists, but the exact rule for a match postponed *after* pool lock isn't
   written down.
+- **Who settles a dispute on the admin's own bet?** A creator is frozen out of adjudicating their own
+  dispute even when they're the room admin — nobody is sole judge of money they're holding. So a
+  dispute on the sole admin's bet has nobody to settle it. Needs a second admin, or another route.
+  See PLAN.md "Lifecycle".
