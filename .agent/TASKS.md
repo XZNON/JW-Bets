@@ -65,24 +65,24 @@ shallow review on `lib/pool.ts` is how money goes missing.
 
 ## Index
 
-| #      | Track    | Task                              | Depends on | Done |
-| ------ | -------- | --------------------------------- | ---------- | ---- |
-| **T0** | shared   | Scaffold, schema, API contract    | —          | [x]  |
-| B1     | backend  | Pool math engine (pure)           | T0         | [ ]  |
-| B2     | backend  | Lifecycle state machine (pure)    | T0         | [ ]  |
-| B3     | backend  | Auth + rooms + membership         | T0         | [ ]  |
-| B4     | backend  | Bet CRUD + outcomes               | B2, B3     | [ ]  |
-| B5     | backend  | Placing bets + contributions      | B1, B4     | [ ]  |
-| B6     | backend  | Reconcile + lock + resolve + payouts | B5      | [ ]  |
-| B7     | backend  | Disputes + void/refund            | B6         | [ ]  |
-| B8     | backend  | Leaderboard + history             | B6         | [ ]  |
-| F1     | frontend | Design system + app shell         | T0         | [ ]  |
-| F2     | frontend | Auth + room screens               | F1         | [ ]  |
-| F3     | frontend | Bet detail screen                 | F1         | [ ]  |
-| F4     | frontend | Place-bet flow + UPI + odds preview | F3       | [ ]  |
-| F5     | frontend | Creator console                   | F3         | [ ]  |
-| F6     | frontend | Disputes + leaderboard            | F5         | [ ]  |
-| **I1** | shared   | Integration — wire real API       | B7, B8, F6 | [ ]  |
+| #      | Track    | Task                                 | Depends on | Done |
+| ------ | -------- | ------------------------------------ | ---------- | ---- |
+| **T0** | shared   | Scaffold, schema, API contract       | —          | [x]  |
+| B1     | backend  | Pool math engine (pure)              | T0         | [x]  |
+| B2     | backend  | Lifecycle state machine (pure)       | T0         | [ ]  |
+| B3     | backend  | Auth + rooms + membership            | T0         | [ ]  |
+| B4     | backend  | Bet CRUD + outcomes                  | B2, B3     | [ ]  |
+| B5     | backend  | Placing bets + contributions         | B1, B4     | [ ]  |
+| B6     | backend  | Reconcile + lock + resolve + payouts | B5         | [ ]  |
+| B7     | backend  | Disputes + void/refund               | B6         | [ ]  |
+| B8     | backend  | Leaderboard + history                | B6         | [ ]  |
+| F1     | frontend | Design system + app shell            | T0         | [ ]  |
+| F2     | frontend | Auth + room screens                  | F1         | [ ]  |
+| F3     | frontend | Bet detail screen                    | F1         | [ ]  |
+| F4     | frontend | Place-bet flow + UPI + odds preview  | F3         | [ ]  |
+| F5     | frontend | Creator console                      | F3         | [ ]  |
+| F6     | frontend | Disputes + leaderboard               | F5         | [ ]  |
+| **I1** | shared   | Integration — wire real API          | B7, B8, F6 | [ ]  |
 
 ---
 
