@@ -203,12 +203,17 @@ positions. If only the ₹5,000 is confirmed at lock, the ₹2,000 voids and the
   "user": { "id": "clx0user0001", "name": "Dave", "image": null },
   "amountPaise": "1175000",
   "status": "PENDING",
+  "kind": "WIN",
   "sentAt": null,
   "confirmedAt": null
 }
 ```
 
 `status`: `PENDING | SENT | CONFIRMED`. Creator marks `SENT`; **the payee marks `CONFIRMED`.**
+
+`kind`: `WIN | REFUND` — **resolved by B6.** A refund on a `VOID` bet (nobody backed the winner, a
+dispute upheld, a manual void) is not a win; B8's leaderboard P&L must not count it as one. Refunds are
+always face value, never rake-adjusted.
 
 ### `Dispute`
 
@@ -829,9 +834,10 @@ isn't a bet.
 
 **Errors:** `NOT_CREATOR`, `INVALID_TRANSITION`, `BET_DISPUTED`.
 
-> **Open — resolve in B6.** PLAN.md's `Bet` has **no field to store the locked odds**, but B6 requires
-> they be stored and never recomputed. B6 will need to add one (e.g. `lockedOdds Json?`) and a
-> migration. **Update `.agent/PLAN.md` in the same commit.**
+**Resolved by B6:** `Bet.lockedOdds` (`Json?`) stores the odds computed at lock — every amount a
+decimal string of paise, since `Json` has no `BigInt`. Written once, in the same transaction as the
+`LOCKED` transition, and never recomputed; `buildBetDetail`/`buildBetSummary` read it instead of calling
+`computeOdds` again once `lockedAt` is set. See `.agent/PLAN.md`'s data model.
 
 ---
 
@@ -1007,10 +1013,9 @@ get-out-of-jail card for a creator who dislikes where the pool landed.
 
 **Errors:** `NOT_CREATOR` / `NOT_ADMIN`, `INVALID_TRANSITION` (already `SETTLED` — terminal).
 
-> **Open — resolve in B7/B8.** `Payout` has no field distinguishing a **winnings** payout from a
-> **refund**; both are rows on a `VOID`-or-`RESOLVED` bet. B8's P&L must not count a refund as a win.
-> Either infer it from the bet's status or add a discriminator (e.g. `kind: WIN | REFUND`) — and update
-> `.agent/PLAN.md`.
+**Resolved by B6:** `Payout.kind` (`WIN | REFUND`) exists — see the `Payout` object shape above. B7's
+dispute-uphold and manual-void paths must create their refund rows with `kind: "REFUND"`, the same as
+B6's own void paths do.
 
 ---
 
@@ -1108,9 +1113,9 @@ collected here so they're hard to miss. Per CLAUDE.md, whoever closes one fixes 
 
 | # | Gap | Owner |
 | --- | --- | --- |
-| 1 | `Bet` has nowhere to **store locked odds**, which B6 requires never recompute. | B6 |
+| 1 | ~~`Bet` has nowhere to **store locked odds**~~ — **Resolved by B6**: added `Bet.lockedOdds Json?`. | B6 |
 | 2 | ~~`Room` has **no invite token**~~ — **Resolved by B3**: added `Room.inviteToken`. | B3 |
-| 3 | `Payout` can't distinguish a **win from a refund**, which B8's P&L may need. | B7/B8 |
+| 3 | ~~`Payout` can't distinguish a **win from a refund**~~ — **Resolved by B6**: added `Payout.kind` (`WIN \| REFUND`), set on every payout/refund B6 creates (lock-time void, no-winner void, and normal payout generation). | B6 |
 
 Auth.js's `Account` / `Session` / `VerificationToken` tables and `User.emailVerified` are deliberately
 absent from T0's schema — B3 owns auth and adds them in its own migration.

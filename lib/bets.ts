@@ -19,8 +19,9 @@ import {
   type BetStatus,
   type LifecycleBet,
 } from "./lifecycle";
-import { computeOdds, INDICATIVE_STATUSES, FINAL_STATUSES } from "./pool";
+import { computeOdds, hydrateLockedOdds, parseLockedOdds, INDICATIVE_STATUSES, FINAL_STATUSES } from "./pool";
 import { getBetPositions, positionTotals, toPositionDto, toPoolContributions } from "./contributions";
+import { getBetPayouts, toPayoutDto } from "./payouts";
 
 /* -------------------------------------------------------------------------- */
 /* Input parsing + validation                                                 */
@@ -297,11 +298,17 @@ export async function buildBetDetail(bet: BetWithRelations, viewerId: string, is
 
   const provisional = bet.lockedAt == null;
   const includeStatuses = provisional ? INDICATIVE_STATUSES : FINAL_STATUSES;
-  const odds = computeOdds(
-    poolContributions,
-    bet.outcomes.map((o) => ({ id: o.id, label: o.label })),
-    { rakeBps: bet.rakeBps, includeStatuses },
-  );
+  // Locked odds are computed once, at lock, and stored — never recomputed. A correction
+  // row landing after lock (always VOID, never CONFIRMED) must not silently move a number
+  // people were told was final.
+  const odds =
+    bet.lockedAt != null && bet.lockedOdds != null
+      ? hydrateLockedOdds(parseLockedOdds(bet.lockedOdds))
+      : computeOdds(
+          poolContributions,
+          bet.outcomes.map((o) => ({ id: o.id, label: o.label })),
+          { rakeBps: bet.rakeBps, includeStatuses },
+        );
 
   const included = poolContributions.filter((c) => includeStatuses.includes(c.status));
   const bettorCount = new Set(included.map((c) => c.userId)).size;
@@ -354,11 +361,7 @@ export async function buildBetDetail(bet: BetWithRelations, viewerId: string, is
     myPositionRows.length > 0;
 
   const [payouts, disputes] = await Promise.all([
-    prisma.payout.findMany({
-      where: { betId: bet.id },
-      include: { user: { select: { id: true, name: true, image: true } } },
-      orderBy: { createdAt: "asc" },
-    }),
+    getBetPayouts(bet.id),
     prisma.dispute.findMany({
       where: { betId: bet.id },
       include: {
@@ -413,14 +416,7 @@ export async function buildBetDetail(bet: BetWithRelations, viewerId: string, is
     myOutstandingPaise: myTotals.outstanding.toString(),
     myProjectedReturnPaise: myProjectedReturnPaise === null ? null : myProjectedReturnPaise.toString(),
 
-    payouts: payouts.map((p) => ({
-      id: p.id,
-      user: p.user,
-      amountPaise: p.amountPaise.toString(),
-      status: p.status,
-      sentAt: p.sentAt?.toISOString() ?? null,
-      confirmedAt: p.confirmedAt?.toISOString() ?? null,
-    })),
+    payouts: payouts.map(toPayoutDto),
     disputes: disputes.map((d) => ({
       id: d.id,
       raisedBy: d.raisedBy,
@@ -447,6 +443,7 @@ type BetSummarySource = {
   reconcileBy: Date;
   eventAt: Date | null;
   lockedAt: Date | null;
+  lockedOdds: unknown;
   rakeBps: number;
   outcomes: { id: string }[];
 };
@@ -459,8 +456,12 @@ export async function buildBetSummary(bet: BetSummarySource, roomSlug: string, v
   const provisional = bet.lockedAt == null;
   const includeStatuses = provisional ? INDICATIVE_STATUSES : FINAL_STATUSES;
   const included = poolContributions.filter((c) => includeStatuses.includes(c.status));
-  const poolPaise = included.reduce((sum, c) => sum + c.amountPaise, 0n);
   const bettorCount = new Set(included.map((c) => c.userId)).size;
+  // Locked odds are stored at lock and never recomputed — same reasoning as buildBetDetail.
+  const poolPaise =
+    bet.lockedAt != null && bet.lockedOdds != null
+      ? BigInt(parseLockedOdds(bet.lockedOdds).poolPaise)
+      : included.reduce((sum, c) => sum + c.amountPaise, 0n);
 
   const myPositionRows = positions.filter((p) => p.userId === viewerId);
   let myStakePaise: bigint | null = null;

@@ -127,6 +127,62 @@ export function computeOdds(
   return { poolPaise, rakePaise, distributablePaise, outcomes: outcomeResults };
 }
 
+/**
+ * The wire/storage shape of `Bet.lockedOdds` (docs/API.md, B6) — every amount a
+ * decimal string of paise, since `Json` has no `BigInt`. Stored once at lock and
+ * never recomputed; `hydrateLockedOdds` is the only path back to `OddsResult`.
+ */
+export interface LockedOddsOutcome {
+  outcomeId: string;
+  poolPaise: string;
+  bettorCount: number;
+  odds: string | null;
+}
+
+export interface LockedOdds {
+  poolPaise: string;
+  rakePaise: string;
+  distributablePaise: string;
+  outcomes: LockedOddsOutcome[];
+}
+
+export function serializeOdds(odds: OddsResult): LockedOdds {
+  return {
+    poolPaise: odds.poolPaise.toString(),
+    rakePaise: odds.rakePaise.toString(),
+    distributablePaise: odds.distributablePaise.toString(),
+    outcomes: odds.outcomes.map((o) => ({
+      outcomeId: o.outcomeId,
+      poolPaise: o.poolPaise.toString(),
+      bettorCount: o.bettorCount,
+      odds: o.odds,
+    })),
+  };
+}
+
+/** Reads a `Bet.lockedOdds` `Json` column back into `LockedOdds`. Trusts the shape — it's our own serialization, not user input. */
+export function parseLockedOdds(raw: unknown): LockedOdds {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("Invalid lockedOdds payload.");
+  }
+  return raw as LockedOdds;
+}
+
+/** Back to bigint-bearing `OddsResult`, for callers that compute against stored odds the same way as live ones. */
+export function hydrateLockedOdds(locked: LockedOdds): OddsResult {
+  return {
+    poolPaise: BigInt(locked.poolPaise),
+    rakePaise: BigInt(locked.rakePaise),
+    distributablePaise: BigInt(locked.distributablePaise),
+    outcomes: locked.outcomes.map((o) => ({
+      outcomeId: o.outcomeId,
+      poolPaise: BigInt(o.poolPaise),
+      bettorCount: o.bettorCount,
+      odds: o.odds,
+    })),
+  };
+}
+
 export interface PreviewOddsOptions {
   userId: string;
   outcomeId: string;
@@ -236,7 +292,7 @@ export interface PayoutVoid {
 export type PayoutResult = PayoutSuccess | PayoutVoid;
 
 /** Sums amountPaise per userId. Sorted by userId ascending — the tie-break order. */
-function sumByUser(contributions: PoolContribution[]): PayoutRow[] {
+export function sumByUser(contributions: PoolContribution[]): PayoutRow[] {
   const totals = new Map<string, bigint>();
   for (const c of contributions) {
     totals.set(c.userId, (totals.get(c.userId) ?? 0n) + c.amountPaise);

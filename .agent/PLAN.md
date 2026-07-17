@@ -68,7 +68,10 @@ Bet             id, roomId, creatorId, title, description,
                 rakeEnabled(false), rakeBps(0),
                 opensAt, closesAt, reconcileBy, eventAt,
                 status, lockedAt, resolvedAt, winningOutcomeId,
-                disputeWindowEndsAt, voidedAt, voidReason
+                disputeWindowEndsAt, voidedAt, voidReason,
+                lockedOdds(Json?)             # B6: final odds, computed once at lock, STORED.
+                                              # Never recomputed. Money is stringified paise
+                                              # inside the Json — BigInt has no JSON form.
 
 Outcome         id, betId, label, sortOrder                        @@unique([betId, label])
 
@@ -79,7 +82,9 @@ Contribution    id, positionId, amountPaise, status,
                 placedAt, sentAt, confirmedAt, voidedAt
                 # ONE UPI TRANSFER. Top-ups are new rows, not mutations.
 
-Payout          id, betId, userId, amountPaise, status, sentAt, confirmedAt
+Payout          id, betId, userId, amountPaise, status, sentAt, confirmedAt,
+                kind(WIN|REFUND)              # B6: a refund on a VOID bet is not a win —
+                                              # B8's P&L depends on this.
 Dispute         id, betId, raisedById, reason, status, createdAt, resolvedAt, resolvedById
 AuditLog        id, betId, actorId, action, payload(Json), createdAt
 ```
@@ -105,6 +110,7 @@ ContribStatus   PENDING → SENT → CONFIRMED
                        ↘ VOID          (unpaid at reconcileBy, or bet voided)
 
 PayoutStatus    PENDING → SENT → CONFIRMED
+PayoutKind      WIN | REFUND     # B6: distinguishes winnings from a void/dispute refund
 DisputeStatus   OPEN → UPHELD | REJECTED
 ```
 
@@ -185,6 +191,11 @@ adjudicate their own dispute would quietly reinstate the exact thing the backsto
 > nobody to settle it, and the bet is stuck at `DISPUTED`. Options when it bites: require a second
 > admin per room, allow any non-creator admin from a parent scope, or let the pool vote. Not decided —
 > and the wrong fix is relaxing the rule above.
+
+**The dispute window is 24 hours**, fixed, from `resolvedAt`. No earlier doc set a duration; B6 decided
+this and put it in one place — `DISPUTE_WINDOW_MS` in `lib/payouts.ts` — so the person holding the money
+can't shorten the window on the bet where objecting matters most, and B7 has one obvious knob if it ever
+needs to change.
 
 ---
 
