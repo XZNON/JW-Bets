@@ -74,6 +74,12 @@ enum DisputeStatus {
   REJECTED
 }
 
+/// A refund on a VOID bet is not a win. B8's P&L depends on this.
+enum PayoutKind {
+  WIN
+  REFUND
+}
+
 enum RoomRole {
   MEMBER
   ADMIN
@@ -233,6 +239,11 @@ model Bet {
   voidReason          String?
   resolvedAt          DateTime?
 
+  /// Final odds, computed from CONFIRMED contributions once at lock and STORED.
+  /// They never recompute — see docs/API.md "Provisional vs final odds". Money is
+  /// stringified paise inside the Json; BigInt has no JSON representation.
+  lockedOdds Json?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -333,6 +344,8 @@ model Payout {
   userId      String
   amountPaise BigInt
   status      PayoutStatus @default(PENDING)
+  /// A refund on a VOID bet is not a win. B8's P&L depends on this.
+  kind        PayoutKind   @default(WIN)
 
   /// Creator marks sent...
   sentAt      DateTime?
