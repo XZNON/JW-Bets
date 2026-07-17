@@ -14,6 +14,7 @@ import { ApiError } from "./errors";
 import {
   canPlaceContribution,
   effectiveStatus,
+  isPendingVoid,
   PRE_SETTLED_STATUSES,
   TERMINAL_STATUSES,
   type BetStatus,
@@ -22,6 +23,7 @@ import {
 import { computeOdds, hydrateLockedOdds, parseLockedOdds, INDICATIVE_STATUSES, FINAL_STATUSES } from "./pool";
 import { getBetPositions, positionTotals, toPositionDto, toPoolContributions } from "./contributions";
 import { getBetPayouts, toPayoutDto } from "./payouts";
+import { toDisputeDto } from "./disputes";
 
 /* -------------------------------------------------------------------------- */
 /* Input parsing + validation                                                 */
@@ -354,11 +356,14 @@ export async function buildBetDetail(bet: BetWithRelations, viewerId: string, is
 
   const status = effectiveStatus(bet as unknown as LifecycleBet, now);
   const canPlaceBet = canPlaceContribution(bet as unknown as LifecycleBet, now).allowed;
+  // CONFIRMED stake only — a position whose rows are all VOID (unpaid at lock) is
+  // someone who didn't pay, and whoever can force a refund must be whoever gets one.
+  const hasConfirmedStake = myPositionRows.some((p) => positionTotals(p).confirmedPaise > 0n);
   const canDispute =
-    status === "RESOLVED" &&
+    (status === "RESOLVED" || isPendingVoid(bet as unknown as LifecycleBet, now)) &&
     !!bet.disputeWindowEndsAt &&
     now.getTime() < bet.disputeWindowEndsAt.getTime() &&
-    myPositionRows.length > 0;
+    hasConfirmedStake;
 
   const [payouts, disputes] = await Promise.all([
     getBetPayouts(bet.id),
@@ -417,15 +422,7 @@ export async function buildBetDetail(bet: BetWithRelations, viewerId: string, is
     myProjectedReturnPaise: myProjectedReturnPaise === null ? null : myProjectedReturnPaise.toString(),
 
     payouts: payouts.map(toPayoutDto),
-    disputes: disputes.map((d) => ({
-      id: d.id,
-      raisedBy: d.raisedBy,
-      reason: d.reason,
-      status: d.status,
-      createdAt: d.createdAt.toISOString(),
-      resolvedAt: d.resolvedAt?.toISOString() ?? null,
-      resolvedBy: d.resolvedBy,
-    })),
+    disputes: disputes.map(toDisputeDto),
 
     canPlaceBet,
     canDispute,

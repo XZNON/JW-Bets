@@ -5,6 +5,7 @@ import {
   canPlaceContribution,
   canReopen,
   isTerminal,
+  isPendingVoid,
   PRE_SETTLED_STATUSES,
   TERMINAL_STATUSES,
   type BetStatus,
@@ -371,6 +372,59 @@ describe("lock authorization", () => {
     // left, deterministically. This is what stops a missed cron run from stranding a bet in
     // CLOSED forever — correctness must never depend on a scheduler having fired.
     expect(canTransition(closed, "LOCKED", MEMBER, AFTER_RECONCILE)).toEqual({ allowed: true });
+  });
+});
+
+describe("isPendingVoid", () => {
+  it("is true for a VOID bet whose window is still open", () => {
+    const pending = bet({ status: "VOID", disputeWindowEndsAt: DISPUTE_ENDS });
+    expect(isPendingVoid(pending, AFTER_RECONCILE)).toBe(true);
+  });
+
+  it("is false once the window has closed", () => {
+    const pending = bet({ status: "VOID", disputeWindowEndsAt: DISPUTE_ENDS });
+    expect(isPendingVoid(pending, AFTER_DISPUTE_WINDOW)).toBe(false);
+  });
+
+  it("is false for a mechanical void with no window (lock-time, no-winner)", () => {
+    const mechanical = bet({ status: "VOID", disputeWindowEndsAt: null });
+    expect(isPendingVoid(mechanical, AFTER_RECONCILE)).toBe(false);
+  });
+
+  it("is false for any non-VOID status", () => {
+    const resolved = bet({ status: "RESOLVED", disputeWindowEndsAt: DISPUTE_ENDS });
+    expect(isPendingVoid(resolved, AFTER_RECONCILE)).toBe(false);
+  });
+});
+
+describe("guard: a pending (creator-judgment) void is disputable, a mechanical one never is", () => {
+  it("VOID → DISPUTED: a pool member can flag a pending void inside its window", () => {
+    const pending = bet({ status: "VOID", disputeWindowEndsAt: DISPUTE_ENDS });
+    expect(canTransition(pending, "DISPUTED", MEMBER, AFTER_RECONCILE)).toEqual({ allowed: true });
+  });
+
+  it("VOID → DISPUTED: refused once the pending void's window has closed", () => {
+    const pending = bet({ status: "VOID", disputeWindowEndsAt: DISPUTE_ENDS });
+    expect(canTransition(pending, "DISPUTED", MEMBER, AFTER_DISPUTE_WINDOW)).toMatchObject({
+      allowed: false,
+      code: "INVALID_TRANSITION",
+    });
+  });
+
+  it("VOID → DISPUTED: refused for a mechanical void — it's terminal, not disputable", () => {
+    const mechanical = bet({ status: "VOID", disputeWindowEndsAt: null });
+    expect(canTransition(mechanical, "DISPUTED", MEMBER, AFTER_RECONCILE)).toMatchObject({
+      allowed: false,
+      code: "INVALID_TRANSITION",
+    });
+  });
+
+  it("blocks every OTHER move out of a pending void — only DISPUTED escapes VOID's terminality", () => {
+    const pending = bet({ status: "VOID", disputeWindowEndsAt: DISPUTE_ENDS });
+    for (const to of ["DRAFT", "OPEN", "CLOSED", "LOCKED", "RESOLVED", "SETTLED"] as BetStatus[]) {
+      const result = canTransition(pending, to, CREATOR_ADMIN, AFTER_RECONCILE);
+      expect(result.allowed, `pending void → ${to}`).toBe(false);
+    }
   });
 });
 

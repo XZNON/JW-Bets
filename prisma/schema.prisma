@@ -378,6 +378,12 @@ model Dispute {
   resolvedAt   DateTime?
   resolvedById String?
 
+  /// What this dispute was raised against. RESOLVED: uphold voids the bet.
+  /// VOID: uphold REVERSES the void back to RESOLVED. Recorded, not derived —
+  /// by the time an admin reads it the bet is DISPUTED and the answer is gone.
+  raisedAgainst  BetStatus
+  resolutionNote String?
+
   bet        Bet   @relation(fields: [betId], references: [id], onDelete: Cascade)
   raisedBy   User  @relation("DisputeRaiser", fields: [raisedById], references: [id])
   resolvedBy User? @relation("DisputeResolver", fields: [resolvedById], references: [id])

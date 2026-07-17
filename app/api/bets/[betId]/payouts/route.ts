@@ -6,8 +6,10 @@ import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/session";
 import { assertRoomMember } from "@/lib/authz";
 import { withRoute } from "@/lib/errors";
+import { effectiveStatus, type LifecycleBet } from "@/lib/lifecycle";
 import { getBetOrThrow, buildBetDetail } from "@/lib/bets";
 import { generatePayouts, getBetPayouts, toPayoutDto, type GeneratePayoutsBet } from "@/lib/payouts";
+import { finalizePendingVoid, type FinalizePendingVoidBet } from "@/lib/disputes";
 
 export const GET = withRoute(async (_req: Request, { params }: { params: Promise<{ betId: string }> }) => {
   const { betId } = await params;
@@ -32,11 +34,10 @@ export const POST = withRoute(async (_req: Request, { params }: { params: Promis
   const membership = await assertRoomMember(prisma, user.id, bet.roomId);
 
   const now = new Date();
-  const { payouts, distributablePaise, sumPayoutsPaise } = await generatePayouts(
-    bet as unknown as GeneratePayoutsBet,
-    user.id,
-    now,
-  );
+  const { payouts, distributablePaise, sumPayoutsPaise } =
+    effectiveStatus(bet as unknown as LifecycleBet, now) === "VOID"
+      ? await finalizePendingVoid(bet as unknown as FinalizePendingVoidBet, user.id, now)
+      : await generatePayouts(bet as unknown as GeneratePayoutsBet, user.id, now);
 
   const updated = await getBetOrThrow(bet.id);
   const detail = await buildBetDetail(updated, user.id, membership.role === "ADMIN", now);

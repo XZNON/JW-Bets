@@ -220,14 +220,23 @@ always face value, never rake-adjusted.
 ```json
 {
   "id": "clx0dis00001",
+  "betId": "clx0bet00001",
   "raisedBy": { "id": "clx0user0002", "name": "Sam", "image": null },
   "reason": "Match was abandoned at half time, criteria say 90 minutes.",
   "status": "OPEN",
+  "raisedAgainst": "RESOLVED",
+  "resolutionNote": null,
   "createdAt": "2026-07-21T10:00:00.000Z",
   "resolvedAt": null,
   "resolvedBy": null
 }
 ```
+
+`raisedAgainst`: `RESOLVED | VOID` — what this dispute was raised against. Recorded, not derived: raising
+a dispute flips the bet to `DISPUTED`, which destroys the evidence of what was frozen. Its polarity
+decides what `UPHELD` / `REJECTED` do — see "Disputes — B7" below.
+
+`resolutionNote` — the admin's reasoning, set on resolve. `null` until then.
 
 ### `BetSummary`
 
@@ -923,9 +932,17 @@ The trust backstop. Nobody should ever be sole judge of money they are personall
 
 Raise a dispute. **Freezes the bet → `DISPUTED` and blocks payout generation.**
 
-Open to any member **with a position in the pool**, and only while `disputeWindowEndsAt` is in the
-future. A reason is required. The UI must explain plainly, before they tap, that this freezes the money
-and escalates to the room admin.
+Open to any member **with CONFIRMED stake in the pool**, and only while `disputeWindowEndsAt` is in the
+future — which includes a **pending void** (see `POST /void` below), not only a `RESOLVED` bet. A reason
+is required. The UI must explain plainly, before they tap, that this freezes the money and escalates to
+the room admin.
+
+CONFIRMED only, deliberately: a position whose contributions are all `VOID` (unpaid at lock) is someone
+who didn't pay, and whoever can force a refund must be whoever gets one — otherwise a non-payer gets a
+veto over a pool they were never in. "I paid and the creator never confirmed me" is a real grievance, but
+it's a reconciliation dispute that's time-barred at lock, not this gate's to reopen.
+
+One open dispute per bet: an already-open dispute on the same bet is `BET_DISPUTED`, not a second row.
 
 **Request**
 
@@ -935,8 +952,9 @@ and escalates to the room admin.
 
 **201** → `{ "dispute": { … }, "bet": { /* status: "DISPUTED" */ } }`
 
-**Errors:** `FORBIDDEN` (no position in this pool), `INVALID_TRANSITION` (window closed / not
-`RESOLVED`), `VALIDATION_FAILED` (empty reason).
+**Errors:** `FORBIDDEN` (no CONFIRMED stake in this pool), `INVALID_TRANSITION` (window closed / not
+`RESOLVED` or a pending void), `BET_DISPUTED` (already an open dispute), `VALIDATION_FAILED` (empty
+reason).
 
 ### `GET /api/rooms/{slug}/disputes`
 
@@ -968,7 +986,13 @@ The criteria ship with the dispute deliberately — it's the document the admin 
 
 ### `POST /api/disputes/{id}/resolve`
 
-**Room admin only.** Never the bet's creator, even if they're an admin — see below.
+Any room member may call this — **not `NOT_ADMIN`-gated at the route.** The lifecycle guard
+(`lib/lifecycle.ts`) is the one place that enforces "admin, and never the creator", and it's checked in
+this order deliberately: a creator who isn't an admin gets `BET_DISPUTED` ("someone other than you has to
+settle it"), never `NOT_ADMIN` ("only an admin can do this") — the honest denial for the person actually
+being blocked. Gating the route on `assertRoomAdmin` instead would throw `NOT_ADMIN` before the
+creator-check ever ran, and would move the adjudication rule out of the one file that owns and tests it.
+A plain member (non-admin, non-creator) still gets `NOT_ADMIN`.
 
 **Request**
 
@@ -976,32 +1000,49 @@ The criteria ship with the dispute deliberately — it's the document the admin 
 { "decision": "UPHELD", "note": "Abandoned game, criteria are explicit." }
 ```
 
-- `UPHELD` → bet goes to **`VOID`**, everyone refunded at face value, **no rake on refunds**. Void
-  means everyone is made whole.
-- `REJECTED` → back to `RESOLVED` and payouts may proceed.
+The dispute's `raisedAgainst` decides what `UPHELD` / `REJECTED` do — it was raised against `RESOLVED`
+(a normal resolution) or a pending `VOID` (see `POST /void` below):
+
+| `raisedAgainst` | `UPHELD` →                                | `REJECTED` →                          |
+| --------------- | ------------------------------------------ | --------------------------------------- |
+| `RESOLVED`      | `VOID`, everyone refunded now (no rake)     | `RESOLVED`, payouts may proceed         |
+| `VOID`          | `RESOLVED` — the void is reversed, no refunds | `VOID`, everyone refunded now (no rake) |
+
+**Decided in B7: a rejected dispute expires the window immediately** rather than restarting it. The
+admin adjudicated the resolution against the criteria, not merely the one complainant, so the verdict is
+about the bet — and it closes an infinite re-freeze loop where a second member disputes the instant the
+first is rejected. A second `POST /disputes` call after a `REJECTED` resolve gets `INVALID_TRANSITION`,
+not a fresh window.
+
+**Decided in B7: creators are barred from resolving disputes on their own bets, even when they're also a
+room admin** — the creator-check in `lib/lifecycle.ts` runs before the admin-check, unconditionally.
+**In a room where the creator is the only admin, the dispute has nobody to adjudicate and the bet parks
+at `DISPUTED`** — no timeout, no auto-expiry; auto-resolving after N days is the same failure as letting
+the creator adjudicate, only slower. The workaround is promoting a second admin via
+`PATCH /api/rooms/{slug}/members/{userId}`.
 
 **200** → `{ "dispute": { … }, "bet": { … } }`
 
-**Errors:** `NOT_ADMIN`, `INVALID_TRANSITION` (already resolved).
-
-> **Open — resolve in B7.** On `REJECTED`, does the dispute window **restart** or **expire
-> immediately**? PLAN.md says "pick one, document it in PLAN.md". Pick it in B7 and write it into
-> `.agent/PLAN.md` and this file.
->
-> **Also open:** the bet creator is frequently a room admin, which would let them adjudicate their own
-> dispute — precisely the thing disputes exist to prevent. B7 should decide whether creators are barred
-> from resolving disputes on their own bets (recommended), and what happens in a room where the creator
-> is the *only* admin.
+**Errors:** `NOT_ADMIN` (a plain member), `BET_DISPUTED` (the creator, even as an admin),
+`INVALID_TRANSITION` (already resolved).
 
 ### `POST /api/bets/{betId}/void`
 
-Creator- or admin-initiated void + refund. Refunds return `CONFIRMED` contributions at face value, with
-**no rake**.
+**Creator only** (never an admin — an admin who could unilaterally void someone else's pool would be a
+second get-out-of-jail card; the only route to `VOID` from a room admin is upholding a dispute, above).
 
-Destructive: the UI confirms first and says plainly what it does to other people's money.
+**Provisional, mirroring resolve → payouts.** Sets the bet `VOID` with a fresh 24h
+`disputeWindowEndsAt` and writes **no refund rows yet** — refunds land only once the window closes
+clean, via `POST /api/bets/{betId}/payouts` (which finalizes a pending void instead of generating normal
+payouts once the bet is `VOID` — see below). This makes a creator-initiated void **disputable on the
+same terms as a resolution**: otherwise void is a get-out-of-jail card for a creator who dislikes where
+the pool landed.
 
-A creator-initiated void is **itself disputable on the same terms** — otherwise it's a
-get-out-of-jail card for a creator who dislikes where the pool landed.
+Destructive: the UI confirms first and says plainly what it does to other people's money, and that it
+opens a 24h objection window before anyone is paid.
+
+Blocked once any `Payout` row already exists on the bet (`INVALID_TRANSITION`, "Payouts have already been
+generated") — matches "`CONFIRMED` payouts are immutable".
 
 **Request**
 
@@ -1009,13 +1050,18 @@ get-out-of-jail card for a creator who dislikes where the pool landed.
 { "reason": "Fixture postponed indefinitely." }
 ```
 
-**200** → `{ "bet": { /* VOID */ }, "refunds": [ /* Payout[] at face value */ ] }`
+**200** → `{ "bet": { /* VOID, disputeWindowEndsAt set */ }, "refunds": [] }`
 
-**Errors:** `NOT_CREATOR` / `NOT_ADMIN`, `INVALID_TRANSITION` (already `SETTLED` — terminal).
+**Errors:** `NOT_CREATOR`, `BET_DISPUTED` (blocked by an existing freeze), `INVALID_TRANSITION` (payouts
+already exist, or the bet is already `SETTLED`).
 
-**Resolved by B6:** `Payout.kind` (`WIN | REFUND`) exists — see the `Payout` object shape above. B7's
-dispute-uphold and manual-void paths must create their refund rows with `kind: "REFUND"`, the same as
-B6's own void paths do.
+**`Payout.kind`** (`WIN | REFUND`, shipped in B6) — every refund B7 writes (dispute-uphold, manual void)
+uses `kind: "REFUND"`, the same as B6's own void paths, all funnelled through the one shared helper in
+`lib/refunds.ts` so "no rake on a refund" is enforced in exactly one place.
+
+**`POST /api/bets/{betId}/payouts` also finalizes a pending void.** Once `disputeWindowEndsAt` has
+passed with no open dispute, calling it on a `VOID` bet writes the refund rows (same response shape as a
+normal payout generation, so the frontend contract doesn't fork) instead of computing winners.
 
 ---
 

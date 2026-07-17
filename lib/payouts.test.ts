@@ -126,6 +126,7 @@ describeIfDb("resolve + payouts, against a real database", () => {
 
   afterAll(async () => {
     if (!prisma) return;
+    await prisma.dispute.deleteMany({ where: { betId: { in: createdBetIds } } });
     await prisma.auditLog.deleteMany({ where: { betId: { in: createdBetIds } } });
     await prisma.payout.deleteMany({ where: { betId: { in: createdBetIds } } });
     await prisma.contribution.deleteMany({ where: { position: { betId: { in: createdBetIds } } } });

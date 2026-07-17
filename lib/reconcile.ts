@@ -25,6 +25,7 @@ import {
   type PoolOutcome,
 } from "./pool";
 import { getBetPositions, positionTotals, toContributionDto, toPoolContributions } from "./contributions";
+import { voidBetAndRefund } from "./refunds";
 
 /* -------------------------------------------------------------------------- */
 /* GET /api/bets/{betId}/reconcile                                           */
@@ -345,27 +346,14 @@ export async function lockBet(
       const voidReason = confirmed.length === 0 ? "NO_CONFIRMED_CONTRIBUTIONS" : "SINGLE_BETTOR";
       const refunds = sumByUser(confirmed);
 
-      await tx.bet.update({
-        where: { id: bet.id },
-        data: { status: "VOID", voidedAt: now, voidReason },
-      });
-
-      for (const refund of refunds) {
-        await tx.payout.create({
-          data: { betId: bet.id, userId: refund.userId, amountPaise: refund.amountPaise, kind: "REFUND" },
-        });
-      }
-
-      await tx.auditLog.create({
-        data: {
-          betId: bet.id,
-          actorId: actor.userId,
-          action: "BET_VOIDED_AT_LOCK",
-          payload: {
-            voidReason,
-            refunds: refunds.map((r) => ({ userId: r.userId, amountPaise: r.amountPaise.toString() })),
-          },
-        },
+      await voidBetAndRefund(tx, {
+        betId: bet.id,
+        actorId: actor.userId,
+        action: "BET_VOIDED_AT_LOCK",
+        voidReason,
+        refunds,
+        now,
+        extraPayload: { voidReason },
       });
 
       return {

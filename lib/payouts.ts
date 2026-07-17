@@ -12,6 +12,7 @@ import { ApiError } from "./errors";
 import { canTransition, effectiveStatus, type LifecycleActor, type LifecycleBet } from "./lifecycle";
 import { computePayouts, parseLockedOdds } from "./pool";
 import { toPoolContributions } from "./contributions";
+import { voidBetAndRefund } from "./refunds";
 
 /**
  * No doc set a duration; this is the decision. B7 changes it here, in one place, so the
@@ -160,27 +161,19 @@ export async function generatePayouts(
     const userSelect = { select: { id: true, name: true, image: true } } as const;
 
     if (result.kind === "VOID") {
-      await tx.bet.update({
-        where: { id: bet.id },
-        data: { status: "VOID", voidedAt: now, voidReason: result.reason },
+      await voidBetAndRefund(tx, {
+        betId: bet.id,
+        actorId: actorUserId,
+        action: "BET_VOIDED_NO_WINNER",
+        voidReason: result.reason,
+        refunds: result.refunds,
+        now,
       });
 
-      const created: BetPayout[] = [];
-      for (const refund of result.refunds) {
-        const row = await tx.payout.create({
-          data: { betId: bet.id, userId: refund.userId, amountPaise: refund.amountPaise, kind: "REFUND" },
-          include: { user: userSelect },
-        });
-        created.push(row);
-      }
-
-      await tx.auditLog.create({
-        data: {
-          betId: bet.id,
-          actorId: actorUserId,
-          action: "BET_VOIDED_NO_WINNER",
-          payload: { refunds: result.refunds.map((r) => ({ userId: r.userId, amountPaise: r.amountPaise.toString() })) },
-        },
+      const created = await tx.payout.findMany({
+        where: { betId: bet.id },
+        include: { user: userSelect },
+        orderBy: { createdAt: "asc" },
       });
 
       const total = result.refunds.reduce((sum, r) => sum + r.amountPaise, 0n);

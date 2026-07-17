@@ -50,6 +50,19 @@ export function isTerminal(status: BetStatus): boolean {
 }
 
 /**
+ * True iff `bet` is VOID but the window that would let it be disputed hasn't closed —
+ * a creator's own void, or an upheld dispute that just reversed one back open, rather
+ * than a mechanical void (lock, no-winner) which is never disputable and so is written
+ * with no window at all (`disputeWindowEndsAt: null` or already past).
+ *
+ * The single discriminator B7 reuses instead of adding a second column: a void is final
+ * unless the actor who wrote it left the window open.
+ */
+export function isPendingVoid(bet: LifecycleBet, now: Date): boolean {
+  return bet.status === "VOID" && !!bet.disputeWindowEndsAt && now.getTime() < bet.disputeWindowEndsAt.getTime();
+}
+
+/**
  * The flattened bet this module consumes. A Prisma `Bet` row satisfies it as-is.
  *
  * Room membership is NOT checked here — `assertRoomMember` (B3) is the gate, and every
@@ -146,7 +159,7 @@ export function canTransition(
   const isCreator = actor.userId === bet.creatorId;
   const isAdmin = actor.roomRole === "ADMIN";
 
-  if (isTerminal(from)) {
+  if (isTerminal(from) && !(to === "DISPUTED" && isPendingVoid(bet, now))) {
     return deny("INVALID_TRANSITION", `This bet is ${from.toLowerCase()} and is final.`);
   }
 
@@ -223,7 +236,9 @@ export function canTransition(
     }
 
     case "DISPUTED": {
-      if (from !== "RESOLVED") {
+      // A pending void (the creator's own, or one an upheld dispute just reversed back
+      // open) is disputable on the same terms as a RESOLVED bet — see isPendingVoid.
+      if (from !== "RESOLVED" && !isPendingVoid(bet, now)) {
         return deny("INVALID_TRANSITION", `A ${from.toLowerCase()} bet has no result to dispute.`);
       }
       // Whether the actor holds a position in the pool is B7's check — it's a data lookup,

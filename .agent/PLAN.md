@@ -85,7 +85,12 @@ Contribution    id, positionId, amountPaise, status,
 Payout          id, betId, userId, amountPaise, status, sentAt, confirmedAt,
                 kind(WIN|REFUND)              # B6: a refund on a VOID bet is not a win —
                                               # B8's P&L depends on this.
-Dispute         id, betId, raisedById, reason, status, createdAt, resolvedAt, resolvedById
+Dispute         id, betId, raisedById, reason, status, createdAt, resolvedAt, resolvedById,
+                raisedAgainst(BetStatus), resolutionNote
+                # B7: raisedAgainst is RECORDED, not derived — raising a dispute flips
+                # the bet to DISPUTED, destroying the evidence of what was frozen.
+                # resolutionNote is the admin's reasoning, the most valuable text in
+                # the audit trail.
 AuditLog        id, betId, actorId, action, payload(Json), createdAt
 ```
 
@@ -128,8 +133,8 @@ The whole product is this state machine. `lib/lifecycle.ts` owns it.
 | `LOCKED`   | Reconciled. **Odds are real.**   | nobody          | wait for the event                     |
 | `RESOLVED` | Winner declared — *provisional*  | pool members    | dispute window open                    |
 | `SETTLED`  | All payouts confirmed            | —               | terminal                               |
-| `DISPUTED` | Frozen by a flag                 | an admin who isn't the creator | uphold → VOID, reject → back to RESOLVED |
-| `VOID`     | Refund everyone                  | —               | terminal                               |
+| `DISPUTED` | Frozen by a flag                 | an admin who isn't the creator | uphold → target, reject → target (see B7 below) |
+| `VOID`     | Refund everyone                  | —               | terminal, **unless pending** (B7) — see below |
 
 Transitions are driven by **time + explicit action**, never by cron alone. A status is computed from
 `(stored status, now)` so a bet whose `closesAt` has passed reads as `CLOSED` even if nothing ran.
@@ -159,12 +164,13 @@ disagree, one of them is a bug.
 | `CLOSED`   | `OPEN`     | creator                        | **only before lock** (`lockedAt` unset), and see reopen below |
 | `CLOSED`   | `LOCKED`   | creator, or anyone once `reconcileBy` has passed | see lock authorization below                |
 | `LOCKED`   | `RESOLVED` | creator                        | provisional; sets `disputeWindowEndsAt`                       |
-| `RESOLVED` | `DISPUTED` | any member with a position     | only while `disputeWindowEndsAt` is in the future             |
+| `RESOLVED` | `DISPUTED` | any member with **CONFIRMED** stake | only while `disputeWindowEndsAt` is in the future        |
+| `VOID` (**pending** only) | `DISPUTED` | any member with CONFIRMED stake | same gate as above — see "A creator's void is provisional too" |
 | `RESOLVED` | `SETTLED`  | *system*                       | every `Payout` on the bet is `CONFIRMED`                       |
-| `DISPUTED` | `RESOLVED` | an admin who isn't the creator | reject the dispute                                            |
-| `DISPUTED` | `VOID`     | an admin who isn't the creator | uphold the dispute                                            |
-| any pre-`SETTLED` | `VOID`  | creator (admin, from `DISPUTED`) | blocked by a dispute freeze — see below                     |
-| `SETTLED` / `VOID` | —      | —                              | terminal, nothing leaves                                      |
+| `DISPUTED` | `RESOLVED` | an admin who isn't the creator | reject (raised against `RESOLVED`) or uphold (raised against a pending `VOID`) — see `disputeTarget` below |
+| `DISPUTED` | `VOID`     | an admin who isn't the creator | uphold (raised against `RESOLVED`) or reject (raised against a pending `VOID`) |
+| any pre-`SETTLED` | `VOID`  | creator (admin, from `DISPUTED`) | blocked by a dispute freeze; **also blocked once any `Payout` row exists** — `CONFIRMED` payouts are immutable |
+| `SETTLED` / `VOID` (**mechanical**, not pending) | —      | —                              | terminal, nothing leaves                                      |
 
 Whether the actor is in the room at all is **not** a lifecycle question — `assertRoomMember` (B3) gates
 that first. Nor is whether a disputer holds a position (B7). Those are data lookups; this is state.
@@ -187,10 +193,51 @@ resolution. The creator check runs **before** the admin check: a creator who is 
 still the person holding the money, and an admin hat doesn't change whose money it is. Letting them
 adjudicate their own dispute would quietly reinstate the exact thing the backstop exists to prevent.
 
-> **Open, and a real risk.** A dispute on a bet created by the room's **only** admin therefore has
-> nobody to settle it, and the bet is stuck at `DISPUTED`. Options when it bites: require a second
-> admin per room, allow any non-creator admin from a parent scope, or let the pool vote. Not decided —
-> and the wrong fix is relaxing the rule above.
+> **A real risk, shipped anyway (B7).** A dispute on a bet created by the room's **only** admin has
+> nobody to settle it, and the bet parks at `DISPUTED` — payouts blocked, no timeout, no auto-expiry.
+> That's the shipped behaviour, not a gap: auto-resolving after N days is the same failure as letting
+> the creator adjudicate, only slower. The workaround is `PATCH /api/rooms/{slug}/members/{userId}` to
+> promote a second admin, which already refuses to leave a room with zero admins for exactly this
+> reason. **The wrong fix is relaxing creator-first.**
+
+### B7 — the trust backstop: disputes and a disputable void
+
+Any member with **CONFIRMED** stake in the pool can raise a dispute during the 24h window — freezing
+the bet to `DISPUTED` — and a room admin who isn't the creator adjudicates. `disputeTarget(raisedAgainst,
+decision)` is the whole polarity rule:
+
+|               | `UPHELD`                                | `REJECTED`                          |
+| ------------- | ---------------------------------------- | ------------------------------------ |
+| `RESOLVED`    | → `VOID`, refunds now                    | → `RESOLVED`, payouts may proceed    |
+| `VOID`        | → `RESOLVED` — void reversed, no refunds | → `VOID`, refunds now                |
+
+`raisedAgainst` is **recorded on the Dispute row, not derived** — by the time an admin reads it the bet
+is already `DISPUTED`, and the prior status is gone.
+
+**A rejected dispute expires the window immediately** (`disputeWindowEndsAt: now`, on every branch, both
+`UPHELD` and `REJECTED`). The admin adjudicated the resolution against the criteria, not merely the one
+complainant — that verdict is about the bet, not the complaint — and it closes an infinite re-freeze
+griefing loop where a second member re-disputes the instant the first is rejected.
+
+**A creator's void is provisional too — VOID has a pending state.** `POST /api/bets/{betId}/void` sets
+`VOID` + `voidedAt` + a **fresh 24h `disputeWindowEndsAt`**, and writes no refund rows. Otherwise
+void-and-refund is a get-out-of-jail card: a creator who dislikes where the pool landed could delete the
+bet's result outright, with no backstop at all. Refunds land only once the window closes clean
+(`finalizePendingVoid`, called from `POST /api/bets/{betId}/payouts` when the bet is `VOID`). An upheld
+dispute against a pending void reverses it back to `RESOLVED` — no refunds, `winningOutcomeId` and
+`lockedOdds` untouched, so the creator's next `POST /payouts` pays winners exactly as if the void had
+never happened.
+
+**Void is blocked once any `Payout` row exists** (`INVALID_TRANSITION`) — matches "`CONFIRMED` payouts
+are immutable". Mechanical voids (lock-time, no-winner) stay immediate and non-disputable — they're
+computed from data, not judgment, so there's nothing to adjudicate.
+
+**The discriminator between a mechanical and a pending void is `disputeWindowEndsAt` — reused, not a new
+column.** A void is *pending* iff that field is in the future (`isPendingVoid` in `lib/lifecycle.ts`):
+`null` at a mechanical void, `now` for an upheld dispute or a rejected pending void (both finalize
+immediately), `now + 24h` for a creator's fresh void. One line captures the invariant: a void is final
+unless the actor who wrote it left the window open. A separate `voidDisputableUntil` column would be a
+second source of truth for the same fact and could drift from it.
 
 **The dispute window is 24 hours**, fixed, from `resolvedAt`. No earlier doc set a duration; B6 decided
 this and put it in one place — `DISPUTE_WINDOW_MS` in `lib/payouts.ts` — so the person holding the money
@@ -256,8 +303,11 @@ Enforce in code, assert in tests:
 3. A `CONFIRMED` contribution is immutable. Corrections are new rows, not edits.
 4. No new contributions after `closesAt`. Server-time authoritative, never trust the client clock.
 5. Odds displayed while `OPEN` are always rendered as provisional.
-6. A creator cannot resolve past a `DISPUTED` freeze.
+6. A creator cannot resolve past a `DISPUTED` freeze — nor void past one, nor adjudicate their own
+   dispute even wearing an admin hat (creator-check runs before the admin-check, always).
 7. Every state transition writes an `AuditLog` row.
+8. A void is final unless the actor who wrote it left the window open (`isPendingVoid`, B7).
+9. Refunds are always face value, rake ignored — `lib/refunds.ts` is the one place this is written.
 
 ---
 
