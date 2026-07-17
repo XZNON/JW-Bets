@@ -78,8 +78,8 @@ shallow review on `lib/pool.ts` is how money goes missing.
 | B8     | backend  | Leaderboard + history                | B6         | [ ]  |
 | F1     | frontend | Design system + app shell            | T0         | [x]  |
 | F2     | frontend | Auth + room screens                  | F1         | [x]  |
-| F3     | frontend | Bet detail screen                    | F1         | [ ]  |
-| F4     | frontend | Place-bet flow + UPI + odds preview  | F3         | [ ]  |
+| F3     | frontend | Bet detail screen                    | F1         | [x]  |
+| F4     | frontend | Place-bet flow + UPI + odds preview  | F3         | [x]  |
 | F5     | frontend | Creator console                      | F3         | [ ]  |
 | F6     | frontend | Disputes + leaderboard               | F5         | [ ]  |
 | **I1** | shared   | Integration — wire real API          | B7, B8, F6 | [ ]  |
@@ -563,6 +563,19 @@ to the paise.
 ```
 
 ---
+
+## Unowned gap: QR upload + UPI ID entry
+
+No F-task builds a bet-creation form (F1–F6 are design system, auth/rooms, bet detail, place, creator
+console, disputes/leaderboard) — so nothing produces `upiId` / `upiQrUrl`. `lib/bets.ts` (B4's
+`upiQrUrl = hasOwn(body, "upiQrUrl") ? parseOptionalString(body.upiQrUrl, "upiQrUrl", 1000) : …`) takes
+`upiQrUrl` as a plain URL string with no storage or upload behind it. F4 (place-bet flow) consumes
+`upiId` + `upiQrUrl` and renders them — it deliberately does not build the upload flow, since that
+belongs on a bet-creation form no task currently owns. Someone must add: a form field for `upiId`, an
+image upload for the QR (with actual storage — S3/Vercel Blob/etc — since today it's just a string with
+nothing behind it), and (per F4's risk #10) a `next/image` `remotePatterns` entry once the URL is a real
+external host rather than a `/public` path. Until this exists, every real bet ships with
+`upiQrUrl: null` — the "no QR" path F4 already renders as the default.
 
 ## Adding tasks
 

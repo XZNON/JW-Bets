@@ -1,21 +1,28 @@
+import { previewOdds, type ContributionStatus, type PoolContribution } from "@/lib/pool";
 import { ApiError } from "@/types/api";
 import type {
   BetDetail,
   BetsResponse,
   InviteResponse,
+  MarkSentResponse,
   MembersResponse,
+  OddsPreview,
+  PlaceContributionResponse,
   RoomDetail,
   RoomsResponse,
   RoomSummary,
   SessionResponse,
 } from "@/types/api";
 import {
+  appendContribution,
   BET_DETAIL,
   BETS,
   CURRENT_USER,
   emptyBetDetail,
+  findMockContribution,
   INVITE_TOKENS,
   lockingBetDetail,
+  markSeedContributionSent,
   MEMBERS,
   ROOM_DETAIL,
   ROOMS,
@@ -64,11 +71,17 @@ export function asScenario(value: string | null | undefined): MockScenario {
  * LOCKED reveal. It isn't part of `MockScenario` because no other screen has a
  * transition to rehearse — folding it in there would make every other `?mock=`
  * consumer handle a branch that can never apply to it.
+ *
+ * `closing` is F4's own rehearsal, added the same way: a bet that's OPEN today
+ * with a ~25s countdown, so the late-bet path (§6 of F4's brief) is reachable in
+ * a browser. F3 needs zero changes for it — it renders an OPEN bet with a short
+ * countdown, which is an honest thing for it to render. A third exception here
+ * means the type needs rethinking rather than a fourth being bolted on.
  */
-export type BetMockScenario = MockScenario | "locking";
+export type BetMockScenario = MockScenario | "locking" | "closing";
 
 export function asBetScenario(value: string | null | undefined): BetMockScenario {
-  return value === "locking" ? "locking" : asScenario(value);
+  return value === "locking" || value === "closing" ? value : asScenario(value);
 }
 
 /** Never resolves. Stands in for a request in flight, so the skeleton stays up. */
@@ -396,6 +409,17 @@ export async function listBets(slug: string, scenario: MockScenario = "ok"): Pro
 let lockingStartedAt: number | null = null;
 const LOCKING_PHASE_MS = 1200;
 
+/**
+ * When `?mock=closing` first hits this module, so the ~25s window is fixed from
+ * first request rather than from page mount (same rationale as `lockingStartedAt`
+ * above) — a slow first paint must not eat the window a bet is supposed to place
+ * a bet inside. One-shot per module lifetime: run the scenario twice without a
+ * reload and the second visit starts already closed. Useful (it's the fast path
+ * to F4's "run 2" verification step) but surprising — reload before each run.
+ */
+let closingClosesAt: string | null = null;
+const CLOSING_WINDOW_MS = 25_000;
+
 /** `GET /api/bets/{betId}`. The main screen — everything F3 renders comes from here. */
 export async function getBet(betId: string, scenario: BetMockScenario = "ok"): Promise<BetDetail> {
   if (scenario === "locking") {
@@ -404,7 +428,7 @@ export async function getBet(betId: string, scenario: BetMockScenario = "ok"): P
     return delay({ ...lockingBetDetail(betId, phase), serverTime: serverTime() });
   }
 
-  const f = fail(scenario);
+  const f = fail(scenario === "closing" ? "ok" : scenario);
   if (f) return f;
 
   if (scenario === "empty") {
@@ -423,5 +447,243 @@ export async function getBet(betId: string, scenario: BetMockScenario = "ok"): P
     });
   }
 
+  if (scenario === "closing") {
+    if (closingClosesAt === null) closingClosesAt = new Date(Date.now() + CLOSING_WINDOW_MS).toISOString();
+    return delay({ ...bet, status: "OPEN", closesAt: closingClosesAt, serverTime: serverTime() });
+  }
+
   return delay({ ...bet, serverTime: serverTime() });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Contributions — F4                                                         */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * One place resolves "which bet does this scenario mean" — `getBet`, preview and
+ * create must all agree, so this is the single source rather than three copies
+ * of the same branching.
+ */
+function betFor(betId: string, scenario: BetMockScenario): Omit<BetDetail, "serverTime"> | undefined {
+  if (scenario === "locking") {
+    const phase =
+      lockingStartedAt !== null && Date.now() - lockingStartedAt < LOCKING_PHASE_MS ? "closed" : "locked";
+    return lockingBetDetail(betId, phase);
+  }
+  if (scenario === "empty") return emptyBetDetail(betId);
+
+  const bet = BET_DETAIL[betId];
+  if (!bet) return undefined;
+
+  if (scenario === "closing") {
+    if (closingClosesAt === null) closingClosesAt = new Date(Date.now() + CLOSING_WINDOW_MS).toISOString();
+    return { ...bet, status: "OPEN", closesAt: closingClosesAt };
+  }
+
+  return bet;
+}
+
+/**
+ * Mirrors lib/lifecycle.ts's `canPlaceContribution` + lib/contributions.ts's
+ * `guardToError`. Checked against the FIXTURE's `closesAt`, not the client's
+ * belief — which is the point: the screen's countdown and this check are
+ * independent, and this one wins.
+ */
+function guardCanPlace(bet: Omit<BetDetail, "serverTime">): void {
+  if (bet.status === "DRAFT") {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: "This bet hasn’t been published yet." });
+  }
+  if (Date.now() < Date.parse(bet.opensAt)) {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: "This bet hasn’t opened yet." });
+  }
+  if (bet.status !== "OPEN" || Date.now() >= Date.parse(bet.closesAt)) {
+    throw new ApiError({
+      code: "BET_CLOSED",
+      message: "This bet is closed. No new money can go in.",
+      details: { closesAt: bet.closesAt, serverTime: serverTime() },
+    });
+  }
+}
+
+/** Mirrors lib/contributions.ts:34's `parseAmountPaise` — same rejection, same field. */
+function parsePositiveAmount(raw: string): bigint {
+  if (!/^\d+$/.test(raw)) {
+    throw new ApiError({
+      code: "VALIDATION_FAILED",
+      message: "amountPaise must be a positive integer string of paise.",
+      details: { fields: { amountPaise: "Must be a positive integer string of paise." } },
+    });
+  }
+  const value = BigInt(raw);
+  if (value <= 0n) {
+    throw new ApiError({
+      code: "VALIDATION_FAILED",
+      message: "amountPaise must be greater than zero.",
+      details: { fields: { amountPaise: "Must be greater than zero." } },
+    });
+  }
+  return value;
+}
+
+/** Mirrors lib/contributions.ts's toPoolContributions — one flattening, two callers. */
+function poolContributionsOf(bet: Omit<BetDetail, "serverTime">): PoolContribution[] {
+  return bet.outcomes.flatMap((o) =>
+    o.positions.flatMap((p) =>
+      p.contributions.map((c) => ({
+        userId: p.user.id,
+        outcomeId: p.outcomeId,
+        amountPaise: BigInt(c.amountPaise),
+        status: c.status as ContributionStatus,
+      }))
+    )
+  );
+}
+
+/**
+ * The preview is the one read that fires on a keystroke, so the latency that
+ * makes every other skeleton reviewable makes this screen feel broken. 90ms is
+ * still a real async gap — enough to exercise the stale/dim path and the
+ * out-of-order guard in `usePreview` — without pretending a keystroke is a page
+ * load. Deliberate deviation from `LATENCY_MS`, defended here rather than
+ * slipped in silently.
+ */
+const PREVIEW_LATENCY_MS = 90;
+
+function delayFast<T>(value: T): Promise<T> {
+  return new Promise((resolve) => setTimeout(() => resolve(value), PREVIEW_LATENCY_MS));
+}
+
+/**
+ * `POST /api/bets/{betId}/odds/preview`. A pure read, so it takes a `scenario`
+ * like every other read. Calls the real `previewOdds` from `@/lib/pool` and
+ * mirrors `buildOddsPreview`'s mapping (lib/contributions.ts:292) exactly:
+ * `outcomeId` → `id`, `bettorCount` dropped, every bigint `.toString()`,
+ * `provisional` hardcoded true. There is no second, hand-typed copy of the
+ * arithmetic to disagree with — see F4's brief §10B.
+ *
+ * `?mock=loading` still hangs forever via `fail()`, so the first-paint skeleton
+ * stays reachable even though the debounced reads that follow use the faster
+ * latency above.
+ */
+export async function getOddsPreview(
+  betId: string,
+  outcomeId: string,
+  amountPaise: string,
+  scenario: BetMockScenario = "ok"
+): Promise<OddsPreview> {
+  const f = fail(scenario === "locking" || scenario === "closing" ? "ok" : scenario);
+  if (f) return f;
+
+  const bet = betFor(betId, scenario);
+  if (!bet) {
+    throw new ApiError({
+      code: "NOT_FOUND",
+      message: "That bet doesn’t exist, or you don’t have access to it.",
+    });
+  }
+  guardCanPlace(bet);
+  const amount = parsePositiveAmount(amountPaise);
+  if (!bet.outcomes.some((o) => o.id === outcomeId)) {
+    throw new ApiError({ code: "NOT_FOUND", message: "No such outcome on this bet." });
+  }
+
+  const result = previewOdds(poolContributionsOf(bet), bet.outcomes.map((o) => ({ id: o.id, label: o.label })), {
+    userId: CURRENT_USER.id,
+    outcomeId,
+    amountPaise: amount,
+    // Mirrors mocks/data.ts's buildBetDetail (`rakeEnabled ? rakeBps : 0`), NOT
+    // lib/contributions.ts's buildOddsPreview, which passes `bet.rakeBps` bare.
+    // They agree today — every fixture is rakeEnabled: false, rakeBps: 0 — but if
+    // B5 ever ships a rake-enabled bet, buildOddsPreview ignoring rakeEnabled is a
+    // suspected backend bug (F4 risk #3); this comment is where it gets found.
+    rakeBps: bet.rakeEnabled ? bet.rakeBps : 0,
+  });
+
+  return delayFast({
+    provisional: true,
+    poolBeforePaise: result.poolBeforePaise.toString(),
+    poolAfterPaise: result.poolAfterPaise.toString(),
+    yourStakePaise: result.yourStakePaise.toString(),
+    yourTotalOnOutcomePaise: result.yourTotalOnOutcomePaise.toString(),
+    projectedReturnPaise: result.projectedReturnPaise.toString(),
+    oddsBefore: result.oddsBefore,
+    oddsAfter: result.oddsAfter,
+    outcomes: result.outcomes.map((o) => ({
+      id: o.outcomeId,
+      ...(o.label !== undefined ? { label: o.label } : {}),
+      poolPaise: o.poolPaise.toString(),
+      odds: o.odds,
+    })),
+  });
+}
+
+/**
+ * `POST /api/bets/{betId}/contributions`. Finds-or-creates the position (a mock
+ * seed has none to find — `appendContribution` always appends, and grouping into
+ * a `Position` happens when `buildBetDetail` re-derives it), then rebuilds through
+ * `buildBetDetail` — never patches the built `BetDetail` by hand (mocks/data.ts:472's
+ * argument against a hand-typed lie).
+ */
+export async function createContribution(
+  betId: string,
+  outcomeId: string,
+  amountPaiseRaw: string,
+  scenario: BetMockScenario = "ok"
+): Promise<PlaceContributionResponse> {
+  const f = fail(scenario === "locking" || scenario === "closing" ? "ok" : scenario);
+  if (f) return f;
+
+  const bet = betFor(betId, scenario);
+  if (!bet) {
+    throw new ApiError({
+      code: "NOT_FOUND",
+      message: "That bet doesn’t exist, or you don’t have access to it.",
+    });
+  }
+  guardCanPlace(bet);
+  const amountPaise = parsePositiveAmount(amountPaiseRaw);
+  const outcomeIndex = bet.outcomes.findIndex((o) => o.id === outcomeId);
+  if (outcomeIndex === -1) {
+    throw new ApiError({ code: "NOT_FOUND", message: "No such outcome on this bet." });
+  }
+
+  const { contributionId } = appendContribution(betId, CURRENT_USER, outcomeIndex, amountPaise);
+
+  const updated = BET_DETAIL[betId];
+  const position = updated.outcomes[outcomeIndex].positions.find((p) => p.user.id === CURRENT_USER.id)!;
+  const contribution = position.contributions.find((c) => c.id === contributionId)!;
+
+  return delay({ contribution, position, bet: { ...updated, serverTime: serverTime() } });
+}
+
+/**
+ * `POST /api/contributions/{id}/sent`. `PENDING → SENT`, the bettor's own claim
+ * to have paid over UPI — a claim, not proof; the creator confirms separately
+ * (B6/F5). Already-`SENT` is idempotent, mirroring lib/contributions.ts:236.
+ */
+export async function markContributionSent(contributionId: string): Promise<MarkSentResponse> {
+  const found = findMockContribution(contributionId);
+  if (!found) {
+    throw new ApiError({ code: "NOT_FOUND", message: "No such contribution." });
+  }
+  const { betId, contribution } = found;
+  if (contribution.user.id !== CURRENT_USER.id) {
+    throw new ApiError({ code: "FORBIDDEN", message: "This isn’t your contribution." });
+  }
+  if (contribution.status === "CONFIRMED") {
+    throw new ApiError({ code: "IMMUTABLE", message: "This contribution has already been confirmed." });
+  }
+  if (contribution.status === "VOID") {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: "This contribution has been voided." });
+  }
+
+  markSeedContributionSent(contributionId);
+
+  const updated = BET_DETAIL[betId];
+  const position = updated.outcomes
+    .flatMap((o) => o.positions)
+    .find((p) => p.contributions.some((c) => c.id === contributionId))!;
+  const contributionDto = position.contributions.find((c) => c.id === contributionId)!;
+
+  return delay({ contribution: contributionDto, bet: { ...updated, serverTime: serverTime() } });
 }

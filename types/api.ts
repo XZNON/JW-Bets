@@ -252,6 +252,75 @@ export interface BetDetail {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Contributions — F4                                                          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * NOT `Outcome`. The preview wire shape is deliberately narrower: lib/pool.ts's
+ * `outcomeId` is renamed to `id`, and `bettorCount` is dropped (lib/contributions.ts:301).
+ * `label` is optional because PoolOutcome.label is — the engine omits the key, not nulls it.
+ */
+export interface OddsPreviewOutcome {
+  id: string;
+  label?: string;
+  poolPaise: PaiseString;
+  odds: string | null;
+}
+
+/**
+ * Every figure here is an ESTIMATE that moves — `provisional` is always true, because a
+ * preview of a locked bet is a contradiction. Rake is already inside `oddsAfter` and
+ * `projectedReturnPaise`. Never subtract it again.
+ */
+export interface OddsPreview {
+  provisional: boolean;
+  poolBeforePaise: PaiseString;
+  poolAfterPaise: PaiseString;
+  yourStakePaise: PaiseString;
+  /** Existing stake on this outcome + this hypothetical. THE MERGED TOP-UP TOTAL. */
+  yourTotalOnOutcomePaise: PaiseString;
+  projectedReturnPaise: PaiseString;
+  oddsBefore: string | null;
+  oddsAfter: string | null;
+  outcomes: OddsPreviewOutcome[];
+}
+
+export interface OddsPreviewRequest {
+  outcomeId: string;
+  amountPaise: PaiseString;
+}
+
+/** 201 from `POST /api/bets/{betId}/contributions`. `position` is the MERGED one — one ₹7,000, never a second ₹2,000. */
+export interface PlaceContributionResponse {
+  contribution: Contribution;
+  position: Position;
+  bet: BetDetail;
+}
+
+export interface MarkSentResponse {
+  contribution: Contribution;
+  bet: BetDetail;
+}
+
+/**
+ * `BET_CLOSED` alone carries structured details (lib/contributions.ts:64) — both timestamps,
+ * so the UI can say "closed 4 seconds ago" instead of a bare rejection. Read it through
+ * `betClosedDetails`, never by indexing `details`: it's `Record<string, unknown>` and a cast
+ * would make a malformed error a crash instead of a fallback.
+ */
+export interface BetClosedDetails {
+  closesAt: IsoTimestamp;
+  serverTime: IsoTimestamp;
+}
+
+export function betClosedDetails(e: ApiError): BetClosedDetails | null {
+  const closesAt = e.details?.closesAt;
+  const serverTime = e.details?.serverTime;
+  if (typeof closesAt !== "string" || typeof serverTime !== "string") return null;
+  return { closesAt, serverTime };
+}
+
+/* -------------------------------------------------------------------------- */
 /* Errors                                                                      */
 /* -------------------------------------------------------------------------- */
 

@@ -988,7 +988,11 @@ const BET_SEEDS: Record<string, BetSeed> = {
     status: "OPEN",
     provisional: true,
     upiId: "meera@oksbi",
-    upiQrUrl: null,
+    // The one fixture with a QR. Every other bet has `upiQrUrl: null`, which is the real
+    // default — creators upload a photo of their bank's QR, and most won't. This exists so
+    // the QR path is buildable and reviewable; the upload flow is nobody's task yet (F4).
+    // Placeholder image; does not resolve to a real UPI handle.
+    upiQrUrl: "/upi-qr-placeholder.png",
     rakeEnabled: false,
     rakeBps: 0,
     opensAt: at(-1 * DAY),
@@ -1182,4 +1186,85 @@ export function lockingBetDetail(betId: string, phase: "closed" | "locked"): Omi
   const base = { ...BET_SEEDS["clx0bet00003"], id: betId };
   if (phase === "closed") return buildBetDetail(base);
   return buildBetDetail(lockSeed(base, at(0)));
+}
+
+/* -------------------------------------------------------------------------- */
+/* Mutations — F4 (place a bet, mark sent)                                    */
+/* -------------------------------------------------------------------------- */
+
+let contribSeq = 0;
+
+/**
+ * What `POST /contributions` does: find-or-create the position, then ALWAYS append a
+ * new contribution row — never mutate one (lib/contributions.ts:152). Simpler here
+ * than the server's version, because a seed has no `Position`: positions are
+ * *derived* by `buildBetDetail` grouping on (user, outcome). Appending a row IS the
+ * merge.
+ */
+export function appendContribution(
+  betId: string,
+  user: UserRef,
+  outcomeIndex: number,
+  amountPaise: bigint,
+): { contributionId: string } {
+  const seed = BET_SEEDS[betId];
+  const id = `c-mock-${(contribSeq += 1)}`;
+  seed.contributions.push({
+    id,
+    user,
+    outcome: outcomeIndex,
+    amountPaise,
+    status: "PENDING",
+    placedAt: serverTime(),
+  });
+  BET_DETAIL[betId] = buildBetDetail(seed); // pool re-derives through lib/pool.ts
+  syncSummary(betId);
+  return { contributionId: id };
+}
+
+/** Finds a contribution across every seed, for `markContributionSent`'s guards. */
+export function findMockContribution(
+  contributionId: string,
+): { betId: string; contribution: ContribSeed } | undefined {
+  for (const seed of Object.values(BET_SEEDS)) {
+    const contribution = seed.contributions.find((c) => c.id === contributionId);
+    if (contribution) return { betId: seed.id, contribution };
+  }
+  return undefined;
+}
+
+/** PENDING → SENT. Idempotent on an already-SENT row, same as the server. */
+export function markSeedContributionSent(contributionId: string): { betId: string; status: ContribStatus } {
+  const found = findMockContribution(contributionId);
+  if (!found) throw new Error(`No such mock contribution: ${contributionId}`);
+  const { betId, contribution } = found;
+  if (contribution.status === "PENDING") {
+    contribution.status = "SENT";
+    contribution.sentAt = serverTime();
+  }
+  BET_DETAIL[betId] = buildBetDetail(BET_SEEDS[betId]);
+  syncSummary(betId);
+  return { betId, status: contribution.status };
+}
+
+/**
+ * The room list is chrome rendered on a different route than the bet screen
+ * (mocks/api.ts's `roomsChanged` is the same idea, for a different listener). This
+ * keeps `BETS[roomSlug]`'s summary row in lockstep with the rebuilt bet detail
+ * under mutation — this file's own promise, above, that the two "stay in lockstep".
+ */
+function syncSummary(betId: string): void {
+  const detail = BET_DETAIL[betId];
+  if (!detail) return;
+  const list = BETS[detail.roomSlug];
+  const row = list?.find((b) => b.id === betId);
+  if (!row) return;
+
+  row.poolPaise = detail.pool.totalPaise;
+  row.bettorCount = detail.pool.bettorCount;
+  row.myOutstandingPaise = detail.myOutstandingPaise;
+  row.myStakePaise =
+    detail.myPositions.length === 0
+      ? null
+      : detail.myPositions.reduce((sum, p) => sum + BigInt(p.totalPaise), 0n).toString();
 }
