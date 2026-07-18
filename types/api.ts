@@ -167,11 +167,20 @@ export interface Outcome {
   positions: Position[];
 }
 
+/**
+ * `WIN` — a share of the pot per `computePayouts`. `REFUND` — face value, no rake,
+ * every void path (nobody backed the winner, a pool of one, a dispute upheld, a
+ * manual void) funnels through here. B8's P&L must not count a refund as a win, and
+ * the copy on this screen must not either — kind discriminates it (F5's brief).
+ */
+export type PayoutKind = "WIN" | "REFUND";
+
 export interface Payout {
   id: string;
   user: UserRef;
   amountPaise: PaiseString;
   status: PayoutStatus;
+  kind: PayoutKind;
   sentAt: IsoTimestamp | null;
   confirmedAt: IsoTimestamp | null;
 }
@@ -318,6 +327,145 @@ export function betClosedDetails(e: ApiError): BetClosedDetails | null {
   const serverTime = e.details?.serverTime;
   if (typeof closesAt !== "string" || typeof serverTime !== "string") return null;
   return { closesAt, serverTime };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Reconcile & lock — F5                                                      */
+/* -------------------------------------------------------------------------- */
+
+export interface ReconcileTotals {
+  committedPaise: PaiseString;
+  confirmedPaise: PaiseString;
+  outstandingPaise: PaiseString;
+  outstandingBettorCount: number;
+}
+
+/**
+ * NOT `lib/reconcile.ts`'s `ReconcileRow` — that one is the comparator's minimal
+ * input (`status` + `placedAt`). Same name, different scope: this is the full wire
+ * row from `GET /reconcile`.
+ */
+export interface ReconcileRow {
+  contributionId: string;
+  user: UserRef;
+  outcome: { id: string; label: string };
+  amountPaise: PaiseString;
+  status: ContribStatus;
+  placedAt: IsoTimestamp;
+  sentAt: IsoTimestamp | null;
+  confirmedAt: IsoTimestamp | null;
+  /** A second (or later) transfer on this position — look for more than one payment. */
+  isTopUp: boolean;
+}
+
+/** `GET /api/bets/{betId}/reconcile`. Server-ordered — outstanding first, then oldest first. */
+export interface ReconcileResponse {
+  betId: string;
+  status: BetStatus;
+  reconcileBy: IsoTimestamp;
+  serverTime: IsoTimestamp;
+  totals: ReconcileTotals;
+  rows: ReconcileRow[];
+}
+
+/** `POST /api/contributions/{id}/confirm` and `POST /api/contributions/{id}/void`. */
+export interface ConfirmContributionResponse {
+  contribution: Contribution;
+  totals: ReconcileTotals;
+}
+
+export interface BulkConfirmRequest {
+  contributionIds: string[];
+}
+
+export interface BulkConfirmFailure {
+  id: string;
+  code: ApiErrorCode;
+  message: string;
+}
+
+/** `POST /api/bets/{betId}/contributions/confirm`. Partial success is a 200. */
+export interface BulkConfirmResponse {
+  confirmed: string[];
+  failed: BulkConfirmFailure[];
+  totals: ReconcileTotals;
+}
+
+export interface LockVoidedContribution {
+  user: UserRef;
+  outcome: { id: string; label: string };
+  amountPaise: PaiseString;
+}
+
+export interface LockOddsRow {
+  outcomeId: string;
+  odds: string | null;
+}
+
+/**
+ * Returned both by `POST /lock` and reproduced client-side by `lock-preview.ts`'s
+ * `buildLockPreview` — one shape, two sources. The dialog renders the client's
+ * copy; the post-commit panel renders this exact shape from the server, never the
+ * client's — see F5's brief.
+ */
+export interface LockSummary {
+  voidedContributions: LockVoidedContribution[];
+  oddsBefore: LockOddsRow[];
+  oddsAfter: LockOddsRow[];
+  poolBeforePaise: PaiseString;
+  poolAfterPaise: PaiseString;
+  /** A pool of one isn't a bet — locking voided the bet instead of locking it. */
+  voided?: boolean;
+  voidReason?: "NO_CONFIRMED_CONTRIBUTIONS" | "SINGLE_BETTOR";
+}
+
+/** `POST /api/bets/{betId}/lock`. */
+export interface LockResponse {
+  bet: BetDetail;
+  lockSummary: LockSummary;
+}
+
+/** `POST /api/bets/{betId}/resolve`. */
+export interface ResolveRequest {
+  winningOutcomeId: string;
+}
+
+/** `POST /api/bets/{betId}/payouts` and `GET /api/bets/{betId}/payouts`. */
+export interface PayoutsResponse {
+  bet?: BetDetail;
+  payouts: Payout[];
+  distributablePaise: PaiseString;
+  sumPayoutsPaise: PaiseString;
+}
+
+/** `POST /api/bets/{betId}/void`. */
+export interface VoidRequest {
+  reason: string;
+}
+
+/**
+ * `refunds` is ALWAYS `[]` — a creator void is provisional (a fresh 24h dispute
+ * window, same as a resolution) and writes no refund rows yet. They land only once
+ * the window closes clean, via a second `POST /payouts` (`finalizePendingVoid`).
+ * docs/API.md is the source of truth here; this mirrors it exactly.
+ */
+export interface VoidResponse {
+  bet: BetDetail;
+  refunds: [];
+}
+
+/** `POST /api/bets/{betId}/reopen`. `newClosesAt` only required once `closesAt` has already passed. */
+export interface ReopenRequest {
+  newClosesAt?: IsoTimestamp;
+}
+
+export interface MarkPayoutSentResponse {
+  payout: Payout;
+}
+
+export interface ConfirmPayoutResponse {
+  payout: Payout;
+  bet: BetDetail;
 }
 
 /* -------------------------------------------------------------------------- */

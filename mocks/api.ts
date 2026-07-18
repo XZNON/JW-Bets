@@ -3,30 +3,53 @@ import { ApiError } from "@/types/api";
 import type {
   BetDetail,
   BetsResponse,
+  BulkConfirmResponse,
+  ConfirmContributionResponse,
+  ConfirmPayoutResponse,
   InviteResponse,
+  LockResponse,
+  MarkPayoutSentResponse,
   MarkSentResponse,
   MembersResponse,
   OddsPreview,
+  PayoutsResponse,
   PlaceContributionResponse,
+  ReconcileResponse,
   RoomDetail,
   RoomsResponse,
   RoomSummary,
   SessionResponse,
+  VoidResponse,
 } from "@/types/api";
 import {
   appendContribution,
   BET_DETAIL,
+  BET_SEEDS,
   BETS,
+  buildMockReconcileView,
+  closeMockBet,
+  confirmMockContribution,
+  confirmMockPayout,
   CURRENT_USER,
   emptyBetDetail,
+  finalizeMockPendingVoid,
   findMockContribution,
+  generateMockPayouts,
   INVITE_TOKENS,
   lockingBetDetail,
+  lockMockBet,
+  markMockPayoutSent,
   markSeedContributionSent,
   MEMBERS,
+  publishMockBet,
+  reconcileTotalsFor,
+  reopenMockBet,
+  resolveMockBet,
   ROOM_DETAIL,
   ROOMS,
   serverTime,
+  voidMockBet,
+  voidMockContribution,
 } from "./data";
 
 /**
@@ -686,4 +709,352 @@ export async function markContributionSent(contributionId: string): Promise<Mark
   const contributionDto = position.contributions.find((c) => c.id === contributionId)!;
 
   return delay({ contribution: contributionDto, bet: { ...updated, serverTime: serverTime() } });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Reconcile, lock, resolve, payouts, void — F5                              */
+/* -------------------------------------------------------------------------- */
+
+function seedOrThrow(betId: string) {
+  const seed = BET_SEEDS[betId];
+  if (!seed) {
+    throw new ApiError({ code: "NOT_FOUND", message: "That bet doesn’t exist, or you don’t have access to it." });
+  }
+  return seed;
+}
+
+function assertCreator(creatorId: string, action: string): void {
+  if (creatorId !== CURRENT_USER.id) {
+    throw new ApiError({ code: "NOT_CREATOR", message: `Only the creator can ${action}.` });
+  }
+}
+
+/** `GET /api/bets/{betId}/reconcile`. Creator only. */
+export async function getReconcile(betId: string, scenario: MockScenario = "ok"): Promise<ReconcileResponse> {
+  const f = fail(scenario);
+  if (f) return f;
+
+  if (scenario === "empty") {
+    return delay({
+      betId,
+      status: "OPEN",
+      reconcileBy: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      serverTime: serverTime(),
+      totals: { committedPaise: "0", confirmedPaise: "0", outstandingPaise: "0", outstandingBettorCount: 0 },
+      rows: [],
+    });
+  }
+
+  const seed = seedOrThrow(betId);
+  assertCreator(seed.creator.id, "see this");
+  return delay(buildMockReconcileView(betId));
+}
+
+/**
+ * `POST /api/contributions/{id}/confirm`. `PENDING | SENT → CONFIRMED`, legal
+ * while the bet reads OPEN or CLOSED — creators confirm as payments land, not
+ * only once the pool closes.
+ */
+export async function confirmContribution(contributionId: string): Promise<ConfirmContributionResponse> {
+  const found = findMockContribution(contributionId);
+  if (!found) throw new ApiError({ code: "NOT_FOUND", message: "No such contribution." });
+  const { betId, contribution } = found;
+  const seed = seedOrThrow(betId);
+  assertCreator(seed.creator.id, "confirm a contribution");
+
+  if (contribution.status === "CONFIRMED") {
+    throw new ApiError({ code: "IMMUTABLE", message: "This contribution has already been confirmed." });
+  }
+  if (contribution.status === "VOID") {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: "This contribution has been voided." });
+  }
+  if (seed.status !== "OPEN" && seed.status !== "CLOSED") {
+    throw new ApiError({
+      code: "INVALID_TRANSITION",
+      message: "This bet’s pool is locked; contributions can no longer be confirmed.",
+    });
+  }
+
+  const { contribution: dto } = confirmMockContribution(contributionId);
+  return delay({ contribution: dto, totals: reconcileTotalsFor(betId) });
+}
+
+/**
+ * `POST /api/bets/{betId}/contributions/confirm`. Loops per id, catching a
+ * denial into `failed[]` — one already-confirmed row must not roll back the
+ * other nineteen (the twenty-taps problem this whole screen exists to solve).
+ */
+export async function confirmContributionsBulk(
+  betId: string,
+  contributionIds: string[],
+): Promise<BulkConfirmResponse> {
+  const confirmed: string[] = [];
+  const failed: BulkConfirmResponse["failed"] = [];
+
+  for (const id of contributionIds) {
+    try {
+      await confirmContribution(id);
+      confirmed.push(id);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        failed.push({ id, code: err.code, message: err.message });
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  return delay({ confirmed, failed, totals: reconcileTotalsFor(betId) }) as Promise<BulkConfirmResponse>;
+}
+
+/**
+ * `POST /api/contributions/{id}/void`. `PENDING | SENT → VOID`, creator only,
+ * only while the bet reads CLOSED. Does not touch sibling contributions on the
+ * same position (`.agent/PLAN.md`'s partial-voiding guarantee).
+ */
+export async function voidContribution(contributionId: string): Promise<ConfirmContributionResponse> {
+  const found = findMockContribution(contributionId);
+  if (!found) throw new ApiError({ code: "NOT_FOUND", message: "No such contribution." });
+  const { betId, contribution } = found;
+  const seed = seedOrThrow(betId);
+  assertCreator(seed.creator.id, "void a contribution");
+
+  if (contribution.status === "CONFIRMED") {
+    throw new ApiError({ code: "IMMUTABLE", message: "This contribution has already been confirmed." });
+  }
+  if (contribution.status === "VOID") {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: "This contribution has already been voided." });
+  }
+  if (seed.status !== "CLOSED") {
+    throw new ApiError({
+      code: "INVALID_TRANSITION",
+      message: "A contribution can only be voided while the bet is closed and reconciling.",
+    });
+  }
+
+  const { contribution: dto } = voidMockContribution(contributionId);
+  return delay({ contribution: dto, totals: reconcileTotalsFor(betId) });
+}
+
+/**
+ * `POST /api/bets/{betId}/lock`. `CLOSED → LOCKED` — creator only, or anyone
+ * once `reconcileBy` has passed (what stops a missed cron run from stranding a
+ * bet in CLOSED forever). May void the bet instead: a pool of one isn't a bet.
+ */
+export async function lockBet(betId: string): Promise<LockResponse> {
+  const seed = seedOrThrow(betId);
+  const now = Date.now();
+  const pastReconcileBy = Date.parse(seed.reconcileBy) <= now;
+
+  if (seed.status !== "CLOSED") {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: `A ${seed.status.toLowerCase()} bet cannot be locked.` });
+  }
+  if (seed.creator.id !== CURRENT_USER.id && !pastReconcileBy) {
+    throw new ApiError({
+      code: "NOT_CREATOR",
+      message: "Only the creator can lock the pool before the reconciliation deadline.",
+    });
+  }
+
+  const { lockSummary } = lockMockBet(betId);
+  return delay({ bet: { ...BET_DETAIL[betId], serverTime: serverTime() }, lockSummary });
+}
+
+/**
+ * `POST /api/bets/{betId}/resolve`. `LOCKED → RESOLVED`, creator only,
+ * provisional — opens the 24h dispute window.
+ */
+export async function resolveBet(betId: string, winningOutcomeId: string): Promise<BetDetail> {
+  const seed = seedOrThrow(betId);
+  assertCreator(seed.creator.id, "resolve this bet");
+
+  if (seed.status === "DISPUTED") {
+    throw new ApiError({ code: "BET_DISPUTED", message: "This bet is disputed. Someone other than you has to settle it." });
+  }
+  if (seed.status !== "LOCKED") {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: `A ${seed.status.toLowerCase()} bet cannot be resolved.` });
+  }
+  if (!seed.outcomeLabels.some((_, i) => `${seed.id}-out-${i}` === winningOutcomeId)) {
+    throw new ApiError({ code: "NOT_FOUND", message: "No such outcome on this bet." });
+  }
+
+  resolveMockBet(betId, winningOutcomeId);
+  return delay({ ...BET_DETAIL[betId], serverTime: serverTime() });
+}
+
+/**
+ * `POST /api/bets/{betId}/payouts`. Generates payouts once the dispute window
+ * has closed clean, or — dispatched the same way the real route does —
+ * finalizes a pending void once ITS window has closed clean.
+ */
+export async function generatePayouts(betId: string): Promise<PayoutsResponse> {
+  const seed = seedOrThrow(betId);
+  assertCreator(seed.creator.id, "generate payouts");
+
+  if (seed.status === "DISPUTED") {
+    throw new ApiError({ code: "BET_DISPUTED", message: "This bet has an open dispute. Resolve it before generating payouts." });
+  }
+  if (seed.status !== "RESOLVED" && seed.status !== "VOID") {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: "Payouts can only be generated once a bet is resolved." });
+  }
+  if (!seed.disputeWindowEndsAt || Date.parse(seed.disputeWindowEndsAt) > Date.now()) {
+    throw new ApiError({
+      code: "INVALID_TRANSITION",
+      message: "The dispute window hasn’t closed yet.",
+      details: { disputeWindowEndsAt: seed.disputeWindowEndsAt },
+    });
+  }
+
+  const alreadyGenerated = BET_DETAIL[betId].payouts.length > 0;
+  if (!alreadyGenerated) {
+    if (seed.status === "VOID") finalizeMockPendingVoid(betId);
+    else generateMockPayouts(betId);
+  }
+
+  const detail = BET_DETAIL[betId];
+  const sum = detail.payouts.reduce((s, p) => s + BigInt(p.amountPaise), 0n);
+  return delay({
+    bet: { ...detail, serverTime: serverTime() },
+    payouts: detail.payouts,
+    distributablePaise: sum.toString(),
+    sumPayoutsPaise: sum.toString(),
+  });
+}
+
+/** `GET /api/bets/{betId}/payouts`. Any room member may read them. */
+export async function getPayouts(betId: string, scenario: MockScenario = "ok"): Promise<PayoutsResponse> {
+  const f = fail(scenario);
+  if (f) return f;
+
+  const seed = seedOrThrow(betId);
+  void seed;
+  const detail = BET_DETAIL[betId];
+  const sum = detail.payouts.reduce((s, p) => s + BigInt(p.amountPaise), 0n);
+  return delay({ payouts: detail.payouts, distributablePaise: sum.toString(), sumPayoutsPaise: sum.toString() });
+}
+
+/** `POST /api/payouts/{id}/sent`. `PENDING → SENT`. Creator only. Idempotent on SENT. */
+export async function markPayoutSent(payoutId: string): Promise<MarkPayoutSentResponse> {
+  const betId = payoutId.split("-payout-")[0];
+  const seed = seedOrThrow(betId);
+  assertCreator(seed.creator.id, "mark a payout sent");
+
+  const existing = BET_DETAIL[betId].payouts.find((p) => p.id === payoutId);
+  if (!existing) throw new ApiError({ code: "NOT_FOUND", message: "No such payout." });
+  if (existing.status === "CONFIRMED") {
+    throw new ApiError({ code: "IMMUTABLE", message: "This payout has already been confirmed." });
+  }
+
+  const { payout } = markMockPayoutSent(payoutId);
+  return delay({ payout });
+}
+
+/**
+ * `POST /api/payouts/{id}/confirm`. `SENT → CONFIRMED` — the payee only, never
+ * the creator (one legal exception: the creator confirming their OWN payout,
+ * since they're paying themselves). Settles the bet once every payout is CONFIRMED.
+ */
+export async function confirmPayout(payoutId: string): Promise<ConfirmPayoutResponse> {
+  const betId = payoutId.split("-payout-")[0];
+  const existing = BET_DETAIL[betId]?.payouts.find((p) => p.id === payoutId);
+  if (!existing) throw new ApiError({ code: "NOT_FOUND", message: "No such payout." });
+  if (existing.user.id !== CURRENT_USER.id) {
+    throw new ApiError({ code: "NOT_WINNER", message: "Only the payee can confirm a payout received." });
+  }
+  if (existing.status === "CONFIRMED") {
+    throw new ApiError({ code: "IMMUTABLE", message: "This payout has already been confirmed." });
+  }
+  if (existing.status === "PENDING") {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: "This payout hasn’t been marked sent yet." });
+  }
+
+  const { payout } = confirmMockPayout(payoutId);
+  return delay({ payout, bet: { ...BET_DETAIL[betId], serverTime: serverTime() } });
+}
+
+/**
+ * `POST /api/bets/{betId}/void`. Creator only, never an admin. Provisional,
+ * mirroring resolve → payouts: a fresh 24h window, no refund rows yet — see
+ * `docs/API.md` and `VoidResponse`'s comment. Blocked once any payout exists.
+ */
+export async function voidBet(betId: string, reason: string): Promise<VoidResponse> {
+  const seed = seedOrThrow(betId);
+  assertCreator(seed.creator.id, "void this bet");
+
+  if (!reason.trim()) {
+    throw new ApiError({
+      code: "VALIDATION_FAILED",
+      message: "A reason is required.",
+      details: { fields: { reason: "Required." } },
+    });
+  }
+  if (seed.status === "DISPUTED") {
+    throw new ApiError({ code: "BET_DISPUTED", message: "This bet is disputed. Someone other than you has to settle it." });
+  }
+  if (seed.status === "SETTLED" || seed.status === "VOID") {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: `A ${seed.status.toLowerCase()} bet is final.` });
+  }
+  if (BET_DETAIL[betId].payouts.length > 0) {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: "Payouts have already been generated." });
+  }
+
+  voidMockBet(betId, reason.trim());
+  return delay({ bet: { ...BET_DETAIL[betId], serverTime: serverTime() }, refunds: [] });
+}
+
+/** `POST /api/bets/{betId}/reopen`. `CLOSED → OPEN`, creator only, only before lock. */
+export async function reopenBet(betId: string, newClosesAt?: string): Promise<BetDetail> {
+  const seed = seedOrThrow(betId);
+  assertCreator(seed.creator.id, "reopen this bet");
+
+  if (seed.status !== "CLOSED") {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: "Only a closed bet can be reopened." });
+  }
+  if (seed.lockedAt) {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: "This pool is locked. Its odds are final and cannot be reopened." });
+  }
+  const targetClosesAt = newClosesAt ?? seed.closesAt;
+  if (Date.parse(targetClosesAt) <= Date.now()) {
+    throw new ApiError({
+      code: "INVALID_TRANSITION",
+      message: newClosesAt
+        ? "That closing time has already passed too. Move it further out."
+        : "Reopening without moving the closing time does nothing — it would close again immediately.",
+    });
+  }
+
+  reopenMockBet(betId, newClosesAt);
+  return delay({ ...BET_DETAIL[betId], serverTime: serverTime() });
+}
+
+/** `POST /api/bets/{betId}/close`. `OPEN → CLOSED`. The creator's own "stop, now" button. */
+export async function closeBet(betId: string): Promise<BetDetail> {
+  const seed = seedOrThrow(betId);
+  assertCreator(seed.creator.id, "close this bet early");
+
+  if (seed.status !== "OPEN") {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: `A ${seed.status.toLowerCase()} bet is not taking bets.` });
+  }
+
+  closeMockBet(betId);
+  return delay({ ...BET_DETAIL[betId], serverTime: serverTime() });
+}
+
+/** `POST /api/bets/{betId}/publish`. `DRAFT → OPEN`. One-way — a bet never goes back to draft. */
+export async function publishBet(betId: string): Promise<BetDetail> {
+  const seed = seedOrThrow(betId);
+  assertCreator(seed.creator.id, "publish this bet");
+
+  if (seed.status !== "DRAFT") {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: "A bet never goes back to draft." });
+  }
+  if (Date.parse(seed.closesAt) <= Date.now()) {
+    throw new ApiError({
+      code: "INVALID_TRANSITION",
+      message: "This bet’s closing time has already passed. Move it before publishing.",
+    });
+  }
+
+  publishMockBet(betId);
+  return delay({ ...BET_DETAIL[betId], serverTime: serverTime() });
 }

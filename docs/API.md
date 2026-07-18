@@ -624,7 +624,27 @@ Manual early close. `OPEN → CLOSED`. Creator only. (`closesAt` does this on it
 `CLOSED → OPEN`. Creator only, and **only before lock**. Illegal afterwards — reopening a locked pool
 would rewrite odds people already saw as final.
 
-**200** → bet detail. **Errors:** `NOT_CREATOR`, `INVALID_TRANSITION` (`details.from: "LOCKED"`).
+**Request (optional):**
+
+```json
+{ "newClosesAt": "2026-07-22T18:30:00.000Z" }
+```
+
+Only required when the bet's stored `closesAt` has already passed (a postponement) — reopening without
+moving the deadline out would close again the instant it opened, which `lib/lifecycle.ts`'s `canReopen`
+rejects as `INVALID_TRANSITION`. `newClosesAt` is optional when the deadline is still ahead (a manual
+early close, reopened).
+
+**200** → bet detail. **Errors:** `NOT_CREATOR`, `INVALID_TRANSITION` (`details.from: "LOCKED"`, or a
+missing/past `newClosesAt` on a postponement).
+
+**⚠ Known gap (found by F5):** `lib/lifecycle.ts`'s `canReopen` / `canTransition` already accept
+`newClosesAt` via `TransitionOptions`, but `app/api/bets/{betId}/reopen/route.ts` never reads it from the
+request body, never passes it through to `canReopen`, and never writes `closesAt` on the update — so a
+postponement (`closesAt` already in the past) always fails with `INVALID_TRANSITION` today, regardless of
+what the client sends. F5 builds its reopen control to *this* contract (a conditional `newClosesAt`
+input, required once `closesAt` has passed) and flags the fix here rather than silently working around
+it; wiring the route through is a small, contained B-track fix.
 
 ---
 

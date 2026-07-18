@@ -39,7 +39,8 @@ export default function BetPage({
 }
 
 function BetScreen({ betId }: { betId: string }) {
-  const scenario = asBetScenario(useSearchParams().get("mock"));
+  const rawMock = useSearchParams().get("mock");
+  const scenario = asBetScenario(rawMock);
 
   // Bumped on an interval while the bet reads CLOSED, forcing `useAsync` to
   // refetch — see the effect below. Any other status stops the polling.
@@ -70,7 +71,7 @@ function BetScreen({ betId }: { betId: string }) {
     );
   }
 
-  return <BetDetailView bet={bet.data} revealing={revealing} announce={announce} />;
+  return <BetDetailView bet={bet.data} revealing={revealing} announce={announce} rawMock={rawMock} />;
 }
 
 function BetScreenSkeleton() {
@@ -91,10 +92,12 @@ function BetDetailView({
   bet,
   revealing,
   announce,
+  rawMock,
 }: {
   bet: BetDetail;
   revealing: boolean;
   announce: boolean;
+  rawMock: string | null;
 }) {
   const myUserId = bet.myPositions[0]?.user.id ?? null;
   const hasPosition = bet.myPositions.length > 0;
@@ -172,7 +175,7 @@ function BetDetailView({
       <PayoutsSection bet={bet} />
       <DisputesSection bet={bet} />
 
-      <Ctas bet={bet} hasPosition={hasPosition} />
+      <Ctas bet={bet} hasPosition={hasPosition} rawMock={rawMock} />
     </div>
   );
 }
@@ -354,8 +357,19 @@ function DisputesSection({ bet }: { bet: BetDetail }) {
  * "hints for rendering, not security"). Every link is a placeholder page until
  * F4/F5/F6 build the real screens, same deal F2 left for this one.
  */
-function Ctas({ bet, hasPosition }: { bet: BetDetail; hasPosition: boolean }) {
+function Ctas({
+  bet,
+  hasPosition,
+  rawMock,
+}: {
+  bet: BetDetail;
+  hasPosition: boolean;
+  rawMock: string | null;
+}) {
   const base = `/rooms/${bet.roomSlug}/bets/${bet.id}`;
+  // Threaded through every CTA — otherwise half of F4/F5's states are
+  // unreviewable from a click-through starting here (F5's brief).
+  const mockQuery = rawMock ? `?mock=${rawMock}` : "";
   const creatorToolsVisible =
     bet.isCreator && bet.status !== "SETTLED" && bet.status !== "VOID";
 
@@ -365,17 +379,17 @@ function Ctas({ bet, hasPosition }: { bet: BetDetail; hasPosition: boolean }) {
     <div className="flex flex-wrap gap-2 border-t border-rule pt-5">
       {bet.canPlaceBet && (
         <Button asChild size="touch">
-          <Link href={`${base}/place`}>{hasPosition ? "Top up" : "Place a bet"}</Link>
+          <Link href={`${base}/place${mockQuery}`}>{hasPosition ? "Top up" : "Place a bet"}</Link>
         </Button>
       )}
       {bet.canDispute && (
         <Button asChild size="touch" variant="outline">
-          <Link href={`${base}/dispute`}>Raise a dispute</Link>
+          <Link href={`${base}/dispute${mockQuery}`}>Raise a dispute</Link>
         </Button>
       )}
       {creatorToolsVisible && (
         <Button asChild size="touch" variant="outline">
-          <Link href={`${base}/reconcile`}>
+          <Link href={`${base}/reconcile${mockQuery}`}>
             {bet.status === "DRAFT" ? "Publish" : "Creator tools"}
           </Link>
         </Button>

@@ -9,11 +9,16 @@ import {
 import type {
   BetDetail,
   BetSummary,
+  Contribution,
   ContribStatus,
   Dispute,
+  LockSummary,
   Outcome,
   Payout,
   Position,
+  ReconcileResponse,
+  ReconcileRow,
+  ReconcileTotals,
   RoomDetail,
   RoomMember,
   RoomSummary,
@@ -47,6 +52,26 @@ const ARJUN: UserRef = { id: "clx0user0004", name: "Arjun", image: null };
 const MEERA: UserRef = { id: "clx0user0005", name: "Meera", image: null };
 const ROHIT: UserRef = { id: "clx0user0006", name: "Rohit Balasubramanian", image: null };
 
+/**
+ * F5's ~20-bettor fixture (`clx0bet00008`) needs a real crowd, not six people
+ * doing the work of twenty — varied name lengths on purpose, so a name doesn't
+ * quietly become the thing that breaks the reconcile row at 390px.
+ */
+const ISHAAN: UserRef = { id: "clx0user0007", name: "Ishaan", image: null };
+const DIVYA: UserRef = { id: "clx0user0008", name: "Divya", image: null };
+const KARTHIK: UserRef = { id: "clx0user0009", name: "Karthik Subramaniam", image: null };
+const AYESHA: UserRef = { id: "clx0user0010", name: "Ayesha Khan", image: null };
+const WEI: UserRef = { id: "clx0user0011", name: "Wei", image: null };
+const FARAH: UserRef = { id: "clx0user0012", name: "Farah", image: null };
+const NIKHIL: UserRef = { id: "clx0user0013", name: "Nikhil Deshpande", image: null };
+const ZOYA: UserRef = { id: "clx0user0014", name: "Zoya", image: null };
+const TANMAY: UserRef = { id: "clx0user0015", name: "Tanmay Ghosh", image: null };
+const LEELA: UserRef = { id: "clx0user0016", name: "Leela", image: null };
+const OMAR: UserRef = { id: "clx0user0017", name: "Omar Farooqui", image: null };
+const SIMRAN: UserRef = { id: "clx0user0018", name: "Simran Kaur", image: null };
+const ADITYA: UserRef = { id: "clx0user0019", name: "Aditya", image: null };
+const NOOR: UserRef = { id: "clx0user0020", name: "Noor", image: null };
+
 /** The signed-in user for every mocked screen. */
 export const CURRENT_USER = DAVE;
 
@@ -57,6 +82,10 @@ export const CURRENT_USER = DAVE;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+
+/** Mirrors `lib/payouts.ts:21`'s `DISPUTE_WINDOW_MS` — behind Prisma, so it's
+ * a one-line re-declaration here rather than an import. */
+const DISPUTE_WINDOW_MS = 24 * HOUR;
 
 /**
  * Relative to now, so the countdowns are always live and a demo never shows a bet
@@ -334,6 +363,40 @@ export const BETS: Record<string, BetSummary[]> = {
       myStakePaise: "150000",
     },
     {
+      id: "clx0bet00008",
+      roomSlug: "euros-2028",
+      title: "Golden Boot — Euros 2028",
+      status: "CLOSED",
+      creator: DAVE,
+      outcomeCount: 4,
+      bettorCount: 20,
+      poolPaise: "8000000",
+      provisional: true,
+      opensAt: at(-4 * DAY),
+      closesAt: at(-2 * HOUR),
+      reconcileBy: at(6 * HOUR),
+      eventAt: at(3 * DAY),
+      myOutstandingPaise: "0",
+      myStakePaise: "300000",
+    },
+    {
+      id: "clx0bet00009",
+      roomSlug: "euros-2028",
+      title: "Nets session — fastest ball",
+      status: "CLOSED",
+      creator: DAVE,
+      outcomeCount: 2,
+      bettorCount: 2,
+      poolPaise: "800000",
+      provisional: true,
+      opensAt: at(-3 * DAY),
+      closesAt: at(-3 * HOUR),
+      reconcileBy: at(-2 * HOUR),
+      eventAt: at(1 * DAY),
+      myOutstandingPaise: null,
+      myStakePaise: null,
+    },
+    {
       id: "clx0bet00099",
       roomSlug: "euros-2028",
       title: "Will it rain at Priya’s wedding?",
@@ -582,15 +645,21 @@ function buildBetDetail(seed: BetSeed): Omit<BetDetail, "serverTime"> {
       rakeBps: seed.rakeEnabled ? seed.rakeBps : 0,
     });
     const rows = result.kind === "PAYOUT" ? result.payouts : result.refunds;
+    // Uniform across the whole set: a payout run is either a real distribution
+    // to winners (WIN) or, once `computePayouts` itself falls back to VOID
+    // (nobody backed the winner), a refund — never a mix of the two.
+    const kind: Payout["kind"] = result.kind === "PAYOUT" ? "WIN" : "REFUND";
     payouts = rows.map((row) => {
       const user = seed.contributions.find((c) => c.user.id === row.userId)!.user;
+      const status = seed.payoutStatuses?.[row.userId] ?? "CONFIRMED";
       return {
         id: `${seed.id}-payout-${row.userId}`,
         user,
         amountPaise: row.amountPaise.toString(),
-        status: seed.payoutStatuses?.[row.userId] ?? "CONFIRMED",
-        sentAt: at(-1 * HOUR),
-        confirmedAt: at(-30 * MINUTE),
+        status,
+        kind,
+        sentAt: status === "PENDING" ? null : at(-1 * HOUR),
+        confirmedAt: status === "CONFIRMED" ? at(-30 * MINUTE) : null,
       };
     });
   } else if (seed.refundAll) {
@@ -598,14 +667,18 @@ function buildBetDetail(seed: BetSeed): Omit<BetDetail, "serverTime"> {
     for (const c of seed.contributions) {
       if (c.status === "CONFIRMED") totals.set(c.user.id, (totals.get(c.user.id) ?? 0n) + c.amountPaise);
     }
-    payouts = [...totals.entries()].map(([userId, amountPaise]) => ({
-      id: `${seed.id}-payout-${userId}`,
-      user: seed.contributions.find((c) => c.user.id === userId)!.user,
-      amountPaise: amountPaise.toString(),
-      status: seed.payoutStatuses?.[userId] ?? "CONFIRMED",
-      sentAt: at(-1 * HOUR),
-      confirmedAt: at(-30 * MINUTE),
-    }));
+    payouts = [...totals.entries()].map(([userId, amountPaise]) => {
+      const status = seed.payoutStatuses?.[userId] ?? "CONFIRMED";
+      return {
+        id: `${seed.id}-payout-${userId}`,
+        user: seed.contributions.find((c) => c.user.id === userId)!.user,
+        amountPaise: amountPaise.toString(),
+        status,
+        kind: "REFUND" as const,
+        sentAt: status === "PENDING" ? null : at(-1 * HOUR),
+        confirmedAt: status === "CONFIRMED" ? at(-30 * MINUTE) : null,
+      };
+    });
   }
 
   return {
@@ -676,7 +749,7 @@ function lockSeed(seed: BetSeed, lockedAt: string): BetSeed {
   };
 }
 
-const BET_SEEDS: Record<string, BetSeed> = {
+export const BET_SEEDS: Record<string, BetSeed> = {
   "clx0bet00001": {
     id: "clx0bet00001",
     roomSlug: "euros-2028",
@@ -1128,6 +1201,128 @@ const BET_SEEDS: Record<string, BetSeed> = {
     canDispute: false,
     isRoomAdmin: true,
   },
+
+  /**
+   * F5's rage test: 20 bettors, 24 contributions, every hard case the reconcile
+   * screen has to survive at once — top-ups whose sibling sort order splits them
+   * apart, a partial void, two people at exactly the same amount, the longest
+   * name in the fixture set, and a five-minutes-to-buzzer clump.
+   */
+  "clx0bet00008": {
+    id: "clx0bet00008",
+    roomSlug: "euros-2028",
+    title: "Golden Boot — Euros 2028",
+    description: null,
+    resolutionCriteria:
+      "Top scorer across the whole tournament per UEFA's official stats page. Ties split the outcome's pool evenly.",
+    creator: DAVE,
+    status: "CLOSED",
+    provisional: true,
+    upiId: "dave@okhdfcbank",
+    upiQrUrl: null,
+    rakeEnabled: false,
+    rakeBps: 0,
+    opensAt: at(-4 * DAY),
+    closesAt: at(-2 * HOUR),
+    reconcileBy: at(6 * HOUR),
+    eventAt: at(3 * DAY),
+    lockedAt: null,
+    resolvedAt: null,
+    disputeWindowEndsAt: null,
+    voidedAt: null,
+    voidReason: null,
+    outcomeLabels: ["Spain", "France", "England", "Anyone else"],
+    winningOutcomeLabel: null,
+    contributions: [
+      // Dave's own — confirmed, single row.
+      { id: "c100", user: DAVE, outcome: 0, amountPaise: 300000n, status: "CONFIRMED", placedAt: at(-4 * DAY), confirmedAt: at(-4 * DAY) },
+
+      // Sam — both SENT, adjacent (the "second transfer, same status" case).
+      { id: "c101", user: SAM, outcome: 0, amountPaise: 200000n, status: "SENT", placedAt: at(-1 * DAY), sentAt: at(-23 * HOUR) },
+      { id: "c102", user: SAM, outcome: 0, amountPaise: 150000n, status: "SENT", placedAt: at(-23 * HOUR), sentAt: at(-22 * HOUR) },
+
+      // Priya — SENT, then a PENDING top-up minutes ago (sort order splits the pair).
+      { id: "c103", user: PRIYA, outcome: 1, amountPaise: 400000n, status: "SENT", placedAt: at(-3 * DAY), sentAt: at(-3 * DAY) },
+      { id: "c104", user: PRIYA, outcome: 1, amountPaise: 100000n, status: "PENDING", placedAt: at(-20 * MINUTE) },
+
+      // Arjun — CONFIRMED base, SENT top-up (₹2,000 — one of the two identical amounts).
+      { id: "c105", user: ARJUN, outcome: 2, amountPaise: 500000n, status: "CONFIRMED", placedAt: at(-2 * DAY), confirmedAt: at(-2 * DAY) },
+      { id: "c106", user: ARJUN, outcome: 2, amountPaise: 200000n, status: "SENT", placedAt: at(-30 * MINUTE), sentAt: at(-25 * MINUTE) },
+
+      // Meera — CONFIRMED base, VOID top-up. The partial-void guarantee: her
+      // ₹6,000 survives even though this second transfer gets voided.
+      { id: "c107", user: MEERA, outcome: 3, amountPaise: 600000n, status: "CONFIRMED", placedAt: at(-3 * DAY), confirmedAt: at(-3 * DAY) },
+      { id: "c108", user: MEERA, outcome: 3, amountPaise: 150000n, status: "VOID", placedAt: at(-25 * HOUR), voidedAt: at(-20 * HOUR) },
+
+      // Confirmed singles.
+      { id: "c109", user: ROHIT, outcome: 1, amountPaise: 2500000n, status: "CONFIRMED", placedAt: at(-5 * DAY), confirmedAt: at(-5 * DAY) },
+      { id: "c110", user: ISHAAN, outcome: 0, amountPaise: 350000n, status: "CONFIRMED", placedAt: at(-4 * DAY), confirmedAt: at(-4 * DAY) },
+      { id: "c111", user: DIVYA, outcome: 2, amountPaise: 200000n, status: "CONFIRMED", placedAt: at(-4 * DAY), confirmedAt: at(-4 * DAY) },
+
+      // Sent singles.
+      { id: "c112", user: KARTHIK, outcome: 0, amountPaise: 450000n, status: "SENT", placedAt: at(-6 * HOUR), sentAt: at(-5 * HOUR) },
+      { id: "c113", user: AYESHA, outcome: 1, amountPaise: 300000n, status: "SENT", placedAt: at(-5 * HOUR), sentAt: at(-4 * HOUR) },
+      { id: "c114", user: WEI, outcome: 2, amountPaise: 250000n, status: "SENT", placedAt: at(-4 * HOUR), sentAt: at(-3 * HOUR) },
+      { id: "c115", user: FARAH, outcome: 3, amountPaise: 500000n, status: "SENT", placedAt: at(-3 * HOUR), sentAt: at(-2 * HOUR) },
+      { id: "c116", user: NIKHIL, outcome: 0, amountPaise: 100000n, status: "SENT", placedAt: at(-35 * MINUTE), sentAt: at(-30 * MINUTE) },
+      { id: "c117", user: ZOYA, outcome: 1, amountPaise: 150000n, status: "SENT", placedAt: at(-32 * MINUTE), sentAt: at(-28 * MINUTE) },
+      { id: "c118", user: TANMAY, outcome: 2, amountPaise: 200000n, status: "SENT", placedAt: at(-8 * HOUR), sentAt: at(-7 * HOUR) },
+
+      // Pending singles — one at exactly ₹100, the real-life confusable amount.
+      { id: "c119", user: LEELA, outcome: 3, amountPaise: 100000n, status: "PENDING", placedAt: at(-2 * HOUR) },
+      { id: "c120", user: OMAR, outcome: 0, amountPaise: 300000n, status: "PENDING", placedAt: at(-1 * HOUR) },
+      { id: "c121", user: SIMRAN, outcome: 1, amountPaise: 10000n, status: "PENDING", placedAt: at(-50 * MINUTE) },
+      { id: "c122", user: ADITYA, outcome: 2, amountPaise: 200000n, status: "PENDING", placedAt: at(-40 * MINUTE) },
+      { id: "c123", user: NOOR, outcome: 3, amountPaise: 150000n, status: "PENDING", placedAt: at(-38 * MINUTE) },
+    ],
+    disputes: [],
+    generatePayouts: false,
+    canPlaceBet: false,
+    canDispute: false,
+    isRoomAdmin: true,
+  },
+
+  /**
+   * F5's small SINGLE_BETTOR/NO_CONFIRMED_CONTRIBUTIONS rehearsal: one confirmed
+   * bettor, one still SENT, and a `reconcileBy` already in the past — locking
+   * as-seeded voids the SENT row and leaves a pool of one, which `lockBet` turns
+   * into a VOID rather than a real lock. Also the only fixture past its
+   * `reconcileBy` while still CLOSED, so anyone (not just the creator) may lock it.
+   */
+  "clx0bet00009": {
+    id: "clx0bet00009",
+    roomSlug: "euros-2028",
+    title: "Nets session — fastest ball",
+    description: null,
+    resolutionCriteria: "Speed gun reading on the clubhouse scoreboard, fastest of six balls each.",
+    creator: DAVE,
+    status: "CLOSED",
+    provisional: true,
+    upiId: "dave@okhdfcbank",
+    upiQrUrl: null,
+    rakeEnabled: false,
+    rakeBps: 0,
+    opensAt: at(-3 * DAY),
+    closesAt: at(-3 * HOUR),
+    reconcileBy: at(-2 * HOUR),
+    eventAt: at(1 * DAY),
+    lockedAt: null,
+    resolvedAt: null,
+    disputeWindowEndsAt: null,
+    voidedAt: null,
+    voidReason: null,
+    outcomeLabels: ["Yes", "No"],
+    winningOutcomeLabel: null,
+    contributions: [
+      { id: "c200", user: SAM, outcome: 0, amountPaise: 500000n, status: "CONFIRMED", placedAt: at(-2 * DAY), confirmedAt: at(-2 * DAY) },
+      { id: "c201", user: PRIYA, outcome: 1, amountPaise: 300000n, status: "SENT", placedAt: at(-5 * HOUR), sentAt: at(-4 * HOUR) },
+    ],
+    disputes: [],
+    generatePayouts: false,
+    canPlaceBet: false,
+    canDispute: false,
+    isRoomAdmin: true,
+  },
 };
 
 export const BET_DETAIL: Record<string, Omit<BetDetail, "serverTime">> = Object.fromEntries(
@@ -1260,6 +1455,7 @@ function syncSummary(betId: string): void {
   const row = list?.find((b) => b.id === betId);
   if (!row) return;
 
+  row.status = detail.status;
   row.poolPaise = detail.pool.totalPaise;
   row.bettorCount = detail.pool.bettorCount;
   row.myOutstandingPaise = detail.myOutstandingPaise;
@@ -1267,4 +1463,385 @@ function syncSummary(betId: string): void {
     detail.myPositions.length === 0
       ? null
       : detail.myPositions.reduce((sum, p) => sum + BigInt(p.totalPaise), 0n).toString();
+}
+
+/* -------------------------------------------------------------------------- */
+/* Reconcile & lock — F5                                                      */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Mirrors `lib/reconcile.ts:41`'s `ROW_STATUS_ORDER` + `compareReconcileRows`
+ * exactly — outstanding first (SENT, then PENDING, then CONFIRMED; VOID last),
+ * then oldest first. A client component can't value-import the real one:
+ * `lib/reconcile.ts:11` is `import { prisma } from "./db"`, which instantiates
+ * PrismaClient at module scope, so pulling in the function (not just its type)
+ * would drag Prisma into the browser bundle. Five lines, kept in lockstep.
+ */
+const ROW_STATUS_ORDER: Record<ContribStatus, number> = { SENT: 0, PENDING: 1, CONFIRMED: 2, VOID: 3 };
+
+function compareMockReconcileRows(
+  a: { status: ContribStatus; placedAt: string },
+  b: { status: ContribStatus; placedAt: string },
+): number {
+  const byStatus = ROW_STATUS_ORDER[a.status] - ROW_STATUS_ORDER[b.status];
+  if (byStatus !== 0) return byStatus;
+  return Date.parse(a.placedAt) - Date.parse(b.placedAt);
+}
+
+/**
+ * Mirrors `lib/reconcile.ts:55`'s `buildReconcileView` — every contribution,
+ * grouped into positions in seed order for `isTopUp`, then server-sorted with
+ * the comparator above. `GET /api/bets/{betId}/reconcile`'s exact shape.
+ */
+export function buildMockReconcileView(betId: string): ReconcileResponse {
+  const seed = BET_SEEDS[betId];
+  if (!seed) throw new Error(`No such mock bet: ${betId}`);
+
+  const positionOrder: string[] = [];
+  const grouped = new Map<string, ContribSeed[]>();
+  for (const c of seed.contributions) {
+    const key = `${c.user.id}:${c.outcome}`;
+    if (!grouped.has(key)) {
+      grouped.set(key, []);
+      positionOrder.push(key);
+    }
+    grouped.get(key)!.push(c);
+  }
+
+  const rows: ReconcileRow[] = [];
+  for (const key of positionOrder) {
+    const contribs = grouped.get(key)!;
+    const outcomeIndex = contribs[0].outcome;
+    const outcome = { id: `${seed.id}-out-${outcomeIndex}`, label: seed.outcomeLabels[outcomeIndex] };
+    contribs.forEach((c, index) => {
+      rows.push({
+        contributionId: c.id,
+        user: c.user,
+        outcome,
+        amountPaise: c.amountPaise.toString(),
+        status: c.status,
+        placedAt: c.placedAt,
+        sentAt: c.sentAt ?? null,
+        confirmedAt: c.confirmedAt ?? null,
+        isTopUp: index > 0,
+      });
+    });
+  }
+
+  rows.sort(compareMockReconcileRows);
+
+  let committedPaise = 0n;
+  let confirmedPaise = 0n;
+  const outstandingBettors = new Set<string>();
+  for (const key of positionOrder) {
+    const contribs = grouped.get(key)!;
+    let total = 0n;
+    let confirmed = 0n;
+    for (const c of contribs) {
+      if (c.status !== "VOID") total += c.amountPaise;
+      if (c.status === "CONFIRMED") confirmed += c.amountPaise;
+    }
+    committedPaise += total;
+    confirmedPaise += confirmed;
+    if (total - confirmed > 0n) outstandingBettors.add(contribs[0].user.id);
+  }
+
+  return {
+    betId: seed.id,
+    status: seed.status,
+    reconcileBy: seed.reconcileBy,
+    serverTime: serverTime(),
+    totals: {
+      committedPaise: committedPaise.toString(),
+      confirmedPaise: confirmedPaise.toString(),
+      outstandingPaise: (committedPaise - confirmedPaise).toString(),
+      outstandingBettorCount: outstandingBettors.size,
+    },
+    rows,
+  };
+}
+
+export function reconcileTotalsFor(betId: string): ReconcileTotals {
+  return buildMockReconcileView(betId).totals;
+}
+
+function rebuildAndSync(betId: string): void {
+  BET_DETAIL[betId] = buildBetDetail(BET_SEEDS[betId]);
+  syncSummary(betId);
+}
+
+function findContributionDto(betId: string, contributionId: string): Contribution {
+  const position = BET_DETAIL[betId].outcomes
+    .flatMap((o) => o.positions)
+    .find((p) => p.contributions.some((c) => c.id === contributionId))!;
+  return position.contributions.find((c) => c.id === contributionId)!;
+}
+
+/** `PENDING | SENT → CONFIRMED`. Guarding (creator-only, IMMUTABLE, lock-past) is `mocks/api.ts`'s job. */
+export function confirmMockContribution(contributionId: string): { betId: string; contribution: Contribution } {
+  const found = findMockContribution(contributionId);
+  if (!found) throw new Error(`No such mock contribution: ${contributionId}`);
+  found.contribution.status = "CONFIRMED";
+  found.contribution.confirmedAt = serverTime();
+  rebuildAndSync(found.betId);
+  return { betId: found.betId, contribution: findContributionDto(found.betId, contributionId) };
+}
+
+/** `PENDING | SENT → VOID`. Does not touch sibling contributions on the same position. */
+export function voidMockContribution(contributionId: string): { betId: string; contribution: Contribution } {
+  const found = findMockContribution(contributionId);
+  if (!found) throw new Error(`No such mock contribution: ${contributionId}`);
+  found.contribution.status = "VOID";
+  found.contribution.voidedAt = serverTime();
+  rebuildAndSync(found.betId);
+  return { betId: found.betId, contribution: findContributionDto(found.betId, contributionId) };
+}
+
+/**
+ * `POST /api/bets/{betId}/lock`, replayed against the current seed state.
+ * Computed independently of `reconcile/lock-preview.ts`'s `buildLockPreview` —
+ * both read from the same `lib/pool.ts` primitives, so the client's pre-commit
+ * preview and this post-commit result agreeing is the actual test
+ * (`mocks/lock-preview.test.ts`), not an assumption.
+ */
+export function lockMockBet(betId: string): { lockSummary: LockSummary } {
+  const seed = BET_SEEDS[betId];
+  const outcomeDefs: PoolOutcome[] = seed.outcomeLabels.map((label, i) => ({ id: `${seed.id}-out-${i}`, label }));
+  const poolContribs: PoolContribution[] = seed.contributions.map((c) => ({
+    userId: c.user.id,
+    outcomeId: `${seed.id}-out-${c.outcome}`,
+    amountPaise: c.amountPaise,
+    status: c.status,
+  }));
+  const rakeBps = seed.rakeEnabled ? seed.rakeBps : 0;
+
+  const oddsBefore = computeOdds(poolContribs, outcomeDefs, { rakeBps, includeStatuses: INDICATIVE_STATUSES });
+  // FINAL_STATUSES is CONFIRMED-only, so this reads correctly whether or not
+  // the about-to-void rows below have flipped in the seed yet.
+  const oddsAfter = computeOdds(poolContribs, outcomeDefs, { rakeBps, includeStatuses: FINAL_STATUSES });
+
+  // Sorted by (outcome, user) — see `reconcile/lock-preview.ts`'s matching
+  // comment: this keeps the two independent computations deep-equal regardless
+  // of which order either side iterates contributions in.
+  const voidedContributions = seed.contributions
+    .filter((c) => c.status === "PENDING" || c.status === "SENT")
+    .map((c) => ({
+      user: c.user,
+      outcome: { id: `${seed.id}-out-${c.outcome}`, label: seed.outcomeLabels[c.outcome] },
+      amountPaise: c.amountPaise.toString(),
+    }))
+    .sort((a, b) => a.outcome.id.localeCompare(b.outcome.id) || a.user.id.localeCompare(b.user.id));
+
+  const oddsBeforeDto = oddsBefore.outcomes.map((o) => ({ outcomeId: o.outcomeId, odds: o.odds }));
+  const oddsAfterDto = oddsAfter.outcomes.map((o) => ({ outcomeId: o.outcomeId, odds: o.odds }));
+
+  const confirmed = poolContribs.filter((c) => c.status === "CONFIRMED");
+  const distinctBettors = new Set(confirmed.map((c) => c.userId));
+  const now = serverTime();
+
+  // Every unconfirmed row voids, whether or not the bet ends up LOCKED or VOID.
+  for (const c of seed.contributions) {
+    if (c.status === "PENDING" || c.status === "SENT") {
+      c.status = "VOID";
+      c.voidedAt = now;
+    }
+  }
+
+  if (confirmed.length === 0 || distinctBettors.size <= 1) {
+    const voidReason = confirmed.length === 0 ? "NO_CONFIRMED_CONTRIBUTIONS" : "SINGLE_BETTOR";
+    seed.status = "VOID";
+    seed.provisional = false;
+    seed.voidedAt = now;
+    seed.voidReason =
+      voidReason === "NO_CONFIRMED_CONTRIBUTIONS"
+        ? "Nobody confirmed a payment — the pool never had any money in it."
+        : "Only one bettor ever paid up. A pool of one isn’t a bet.";
+    // Mechanical void, at lock: refunds land immediately, no dispute window —
+    // matches lib/refunds.ts's voidBetAndRefund(disputeWindowEndsAt: null).
+    seed.refundAll = true;
+    rebuildAndSync(betId);
+
+    return {
+      lockSummary: {
+        voidedContributions,
+        oddsBefore: oddsBeforeDto,
+        oddsAfter: oddsAfterDto,
+        poolBeforePaise: oddsBefore.poolPaise.toString(),
+        poolAfterPaise: oddsAfter.poolPaise.toString(),
+        voided: true,
+        voidReason,
+      },
+    };
+  }
+
+  seed.status = "LOCKED";
+  seed.provisional = false;
+  seed.lockedAt = now;
+  rebuildAndSync(betId);
+
+  return {
+    lockSummary: {
+      voidedContributions,
+      oddsBefore: oddsBeforeDto,
+      oddsAfter: oddsAfterDto,
+      poolBeforePaise: oddsBefore.poolPaise.toString(),
+      poolAfterPaise: oddsAfter.poolPaise.toString(),
+    },
+  };
+}
+
+/** `POST /api/bets/{betId}/resolve`. `LOCKED → RESOLVED`, provisional — opens the dispute window. */
+export function resolveMockBet(betId: string, winningOutcomeId: string): void {
+  const seed = BET_SEEDS[betId];
+  const idx = Number(winningOutcomeId.slice(`${seed.id}-out-`.length));
+  seed.winningOutcomeLabel = seed.outcomeLabels[idx];
+  seed.status = "RESOLVED";
+  seed.provisional = true;
+  seed.resolvedAt = serverTime();
+  seed.disputeWindowEndsAt = new Date(Date.now() + DISPUTE_WINDOW_MS).toISOString();
+  rebuildAndSync(betId);
+}
+
+/**
+ * `POST /api/bets/{betId}/payouts` on a `RESOLVED` bet. Fresh payouts start
+ * `PENDING` — the creator still has to send each one — never the `CONFIRMED`
+ * default the historical, already-settled fixtures use.
+ */
+export function generateMockPayouts(betId: string): void {
+  const seed = BET_SEEDS[betId];
+  const winningOutcomeId = `${seed.id}-out-${seed.outcomeLabels.indexOf(seed.winningOutcomeLabel!)}`;
+  const poolContribs: PoolContribution[] = seed.contributions.map((c) => ({
+    userId: c.user.id,
+    outcomeId: `${seed.id}-out-${c.outcome}`,
+    amountPaise: c.amountPaise,
+    status: c.status,
+  }));
+  const result = computePayouts(poolContribs, winningOutcomeId, { rakeBps: seed.rakeEnabled ? seed.rakeBps : 0 });
+  const userIds = result.kind === "PAYOUT" ? result.payouts.map((p) => p.userId) : result.refunds.map((p) => p.userId);
+
+  seed.generatePayouts = true;
+  seed.payoutStatuses = Object.fromEntries(userIds.map((id) => [id, "PENDING" as const]));
+
+  if (result.kind === "VOID") {
+    // Nobody backed the winner — routine, not exceptional (.agent/PLAN.md).
+    seed.status = "VOID";
+    seed.provisional = false;
+    seed.voidedAt = serverTime();
+    seed.voidReason = "Nobody backed the winning outcome. Everyone’s made whole, no rake.";
+  }
+
+  rebuildAndSync(betId);
+}
+
+/** `POST /api/bets/{betId}/payouts` once a pending void's window has closed clean. */
+export function finalizeMockPendingVoid(betId: string): void {
+  const seed = BET_SEEDS[betId];
+  seed.refundAll = true;
+  const confirmedUserIds = [...new Set(seed.contributions.filter((c) => c.status === "CONFIRMED").map((c) => c.user.id))];
+  seed.payoutStatuses = Object.fromEntries(confirmedUserIds.map((id) => [id, "PENDING" as const]));
+  rebuildAndSync(betId);
+}
+
+/**
+ * `POST /api/bets/{betId}/void`. Creator judgment call — provisional, mirroring
+ * resolve → payouts: a fresh 24h window, and (per `docs/API.md`) no refund rows
+ * yet. Those land only once `finalizeMockPendingVoid` runs after the window closes.
+ */
+export function voidMockBet(betId: string, reason: string): void {
+  const seed = BET_SEEDS[betId];
+  seed.status = "VOID";
+  seed.provisional = false;
+  seed.voidedAt = serverTime();
+  seed.voidReason = reason;
+  seed.disputeWindowEndsAt = new Date(Date.now() + DISPUTE_WINDOW_MS).toISOString();
+  rebuildAndSync(betId);
+}
+
+function findMockPayout(payoutId: string): { betId: string; userId: string } | undefined {
+  for (const seed of Object.values(BET_SEEDS)) {
+    const prefix = `${seed.id}-payout-`;
+    if (payoutId.startsWith(prefix)) return { betId: seed.id, userId: payoutId.slice(prefix.length) };
+  }
+  return undefined;
+}
+
+/** `POST /api/payouts/{id}/sent`. `PENDING → SENT`. Idempotent on an already-SENT row. */
+export function markMockPayoutSent(payoutId: string): { betId: string; payout: Payout } {
+  const found = findMockPayout(payoutId);
+  if (!found) throw new Error(`No such mock payout: ${payoutId}`);
+  const seed = BET_SEEDS[found.betId];
+  const current = seed.payoutStatuses?.[found.userId] ?? "CONFIRMED";
+  if (current === "PENDING") {
+    seed.payoutStatuses = { ...seed.payoutStatuses, [found.userId]: "SENT" };
+    rebuildAndSync(found.betId);
+  }
+  const payout = BET_DETAIL[found.betId].payouts.find((p) => p.id === payoutId)!;
+  return { betId: found.betId, payout };
+}
+
+/**
+ * `POST /api/payouts/{id}/confirm`. `SENT → CONFIRMED`, the payee's own claim.
+ * When every payout on the bet is now `CONFIRMED`, the bet settles.
+ */
+export function confirmMockPayout(payoutId: string): { betId: string; payout: Payout } {
+  const found = findMockPayout(payoutId);
+  if (!found) throw new Error(`No such mock payout: ${payoutId}`);
+  const seed = BET_SEEDS[found.betId];
+  const current = seed.payoutStatuses?.[found.userId] ?? "CONFIRMED";
+  if (current === "SENT") {
+    seed.payoutStatuses = { ...seed.payoutStatuses, [found.userId]: "CONFIRMED" };
+    rebuildAndSync(found.betId);
+    const allConfirmed = BET_DETAIL[found.betId].payouts.every((p) => p.status === "CONFIRMED");
+    if (allConfirmed && seed.status !== "VOID") {
+      seed.status = "SETTLED";
+      rebuildAndSync(found.betId);
+    }
+  }
+  const payout = BET_DETAIL[found.betId].payouts.find((p) => p.id === payoutId)!;
+  return { betId: found.betId, payout };
+}
+
+/** `POST /api/bets/{betId}/reopen`. `CLOSED → OPEN`, only before lock. */
+export function reopenMockBet(betId: string, newClosesAt?: string): void {
+  const seed = BET_SEEDS[betId];
+  seed.status = "OPEN";
+  if (newClosesAt) seed.closesAt = newClosesAt;
+  rebuildAndSync(betId);
+}
+
+/** `POST /api/bets/{betId}/close`. `OPEN → CLOSED`, the creator's own "stop, now" button. */
+export function closeMockBet(betId: string): void {
+  const seed = BET_SEEDS[betId];
+  seed.status = "CLOSED";
+  seed.closesAt = serverTime();
+  rebuildAndSync(betId);
+}
+
+/** `POST /api/bets/{betId}/publish`. `DRAFT → OPEN`. Puts the bet in its room's list. */
+export function publishMockBet(betId: string): void {
+  const seed = BET_SEEDS[betId];
+  seed.status = "OPEN";
+  rebuildAndSync(betId);
+
+  const list = BETS[seed.roomSlug];
+  const detail = BET_DETAIL[betId];
+  if (list && !list.some((b) => b.id === betId)) {
+    list.unshift({
+      id: seed.id,
+      roomSlug: seed.roomSlug,
+      title: seed.title,
+      status: "OPEN",
+      creator: seed.creator,
+      outcomeCount: seed.outcomeLabels.length,
+      bettorCount: detail.pool.bettorCount,
+      poolPaise: detail.pool.totalPaise,
+      provisional: true,
+      opensAt: seed.opensAt,
+      closesAt: seed.closesAt,
+      reconcileBy: seed.reconcileBy,
+      eventAt: seed.eventAt,
+      myOutstandingPaise: detail.myOutstandingPaise,
+      myStakePaise: null,
+    });
+  }
 }

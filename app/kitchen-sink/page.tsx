@@ -11,10 +11,23 @@ import { RoleBadge } from "@/components/role-badge";
 import { EmptyState, ErrorState, Skeleton, SkeletonRows } from "@/components/states";
 import { StatusBoard } from "@/components/status-board";
 import { BET_STATUS_COPY, StatusBadge, type BetStatus } from "@/components/status-badge";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import type { Outcome } from "@/types/api";
 import { LockRevealDemo } from "./lock-reveal-demo";
+import { LockSummaryDemo } from "./lock-summary-demo";
 
 /**
  * Every component, every state. This route exists so F2–F6 can see what already
@@ -668,6 +681,73 @@ export default async function KitchenSink() {
               outcome table and F5’s 20-row reconcile screen.
             </Caption>
           </Panel>
+        </Section>
+
+        {/* ------------------------------------------------------------------ */}
+        {/* Added by F5. -------------------------------------------------------*/}
+        <Section
+          title="Checkbox"
+          note="F5's staging model: checked = 'selected, not yet confirmed'. Never moss — moss belongs to the server's own CONFIRMED, not to a tick."
+        >
+          <Panel>
+            <div className="flex items-center gap-3">
+              <Checkbox id="ks-cb-1" />
+              <label htmlFor="ks-cb-1" className="font-sans text-sm text-bone">
+                Unchecked
+              </label>
+            </div>
+            <div className="flex items-center gap-3">
+              <Checkbox id="ks-cb-2" defaultChecked />
+              <label htmlFor="ks-cb-2" className="font-sans text-sm text-bone">
+                Checked — staged, not confirmed
+              </label>
+            </div>
+            <div className="flex items-center gap-3">
+              <Checkbox id="ks-cb-3" disabled />
+              <label htmlFor="ks-cb-3" className="font-sans text-sm text-chalk-dim">
+                Disabled — already confirmed, moss-dimmed elsewhere
+              </label>
+            </div>
+          </Panel>
+        </Section>
+
+        {/* ------------------------------------------------------------------ */}
+        <Section
+          title="Alert dialog"
+          note="Reserved for an irreversible money action — F5's per-row void, lock, resolve, void-the-bet. Not used for the routine bulk-confirm: the staging list is its own review surface."
+        >
+          <Panel>
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button size="touch" variant="destructive">
+                  Void Sam’s ₹5,000
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Void this contribution?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    Sam’s ₹5,000 on Saka will be marked as never sent. His other ₹5,000 on Saka
+                    is unaffected. There’s no undo.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction className="bg-sindoor/90 text-bone hover:bg-sindoor">
+                    Void it
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </Panel>
+        </Section>
+
+        {/* ------------------------------------------------------------------ */}
+        <Section
+          title="Lock summary"
+          note="One shape, two sources (F5): the dialog renders the client's own buildLockPreview(); the post-commit panel renders the server's returned lockSummary — never the client's copy. Dashed before, .rule-solid after."
+        >
+          <LockSummaryDemo />
         </Section>
 
         {/* ------------------------------------------------------------------ */}

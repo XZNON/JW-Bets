@@ -80,7 +80,7 @@ shallow review on `lib/pool.ts` is how money goes missing.
 | F2     | frontend | Auth + room screens                  | F1         | [x]  |
 | F3     | frontend | Bet detail screen                    | F1         | [x]  |
 | F4     | frontend | Place-bet flow + UPI + odds preview  | F3         | [x]  |
-| F5     | frontend | Creator console                      | F3         | [ ]  |
+| F5     | frontend | Creator console                      | F3         | [x]  |
 | F6     | frontend | Disputes + leaderboard               | F5         | [ ]  |
 | **I1** | shared   | Integration — wire real API          | B7, B8, F6 | [ ]  |
 
