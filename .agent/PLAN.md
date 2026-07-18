@@ -132,7 +132,7 @@ The whole product is this state machine. `lib/lifecycle.ts` owns it.
 | `CLOSED`   | `closesAt` passed — no new money | creator         | **reconcile only**; unpaid → VOID      |
 | `LOCKED`   | Reconciled. **Odds are real.**   | nobody          | wait for the event                     |
 | `RESOLVED` | Winner declared — *provisional*  | pool members    | dispute window open                    |
-| `SETTLED`  | All payouts confirmed            | —               | terminal                               |
+| `SETTLED`  | All payouts confirmed            | —               | terminal. There is no `settledAt` column — settlement time is derived as `max(payout.confirmedAt)`, since that's exactly when the last money moved. B8 reputation and history read it this way. |
 | `DISPUTED` | Frozen by a flag                 | an admin who isn't the creator | uphold → target, reject → target (see B7 below) |
 | `VOID`     | Refund everyone                  | —               | terminal, **unless pending** (B7) — see below |
 
@@ -335,5 +335,8 @@ See [TASKS.md](./TASKS.md) for session-sized units.
 
 ## Deferred
 
-Explicitly not in the first build: creator reputation stats, push notifications, recurring/season-long
-bets, CSV export, multi-currency, any payment integration.
+Explicitly not in the first build: push notifications, recurring/season-long bets, CSV export,
+multi-currency, any payment integration.
+
+(Creator reputation stats shipped in B8 — `docs/API.md` already specifies the endpoint, and reputation
+is the app's only enforcement lever, so it earned its place in the first build.)
