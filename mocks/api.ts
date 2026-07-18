@@ -6,7 +6,11 @@ import type {
   BulkConfirmResponse,
   ConfirmContributionResponse,
   ConfirmPayoutResponse,
+  DisputeDecision,
+  DisputeQueueRow,
+  HistoryResponse,
   InviteResponse,
+  LeaderboardResponse,
   LockResponse,
   MarkPayoutSentResponse,
   MarkSentResponse,
@@ -14,14 +18,19 @@ import type {
   OddsPreview,
   PayoutsResponse,
   PlaceContributionResponse,
+  RaiseDisputeResponse,
   ReconcileResponse,
+  ReputationResponse,
+  ResolveDisputeResponse,
   RoomDetail,
+  RoomDisputesResponse,
   RoomsResponse,
   RoomSummary,
   SessionResponse,
   VoidResponse,
 } from "@/types/api";
 import {
+  ALL_USERS,
   appendContribution,
   BET_DETAIL,
   BET_SEEDS,
@@ -31,20 +40,26 @@ import {
   confirmMockContribution,
   confirmMockPayout,
   CURRENT_USER,
+  defaultReputation,
   emptyBetDetail,
   finalizeMockPendingVoid,
   findMockContribution,
+  findMockDispute,
   generateMockPayouts,
   INVITE_TOKENS,
+  LEADERBOARD,
   lockingBetDetail,
   lockMockBet,
   markMockPayoutSent,
   markSeedContributionSent,
   MEMBERS,
   publishMockBet,
+  raiseMockDispute,
   reconcileTotalsFor,
   reopenMockBet,
+  REPUTATION,
   resolveMockBet,
+  resolveMockDispute,
   ROOM_DETAIL,
   ROOMS,
   serverTime,
@@ -1057,4 +1072,201 @@ export async function publishBet(betId: string): Promise<BetDetail> {
 
   publishMockBet(betId);
   return delay({ ...BET_DETAIL[betId], serverTime: serverTime() });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Disputes — F6                                                              */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * `POST /api/bets/{betId}/disputes`. Freezes the bet → DISPUTED and blocks payout.
+ * Open only while the dispute window is in the future — which includes a pending
+ * creator void, not only a RESOLVED bet. One open dispute per bet.
+ */
+export async function raiseDispute(betId: string, reason: string): Promise<RaiseDisputeResponse> {
+  const seed = seedOrThrow(betId);
+
+  if (!reason.trim()) {
+    throw new ApiError({
+      code: "VALIDATION_FAILED",
+      message: "Say what actually happened — a reason is required.",
+      details: { fields: { reason: "Say what actually happened." } },
+    });
+  }
+  if (seed.status === "DISPUTED") {
+    throw new ApiError({ code: "BET_DISPUTED", message: "This bet already has an open dispute." });
+  }
+  // Disputable only against a resolution or a pending creator void, and only while
+  // that window is still open.
+  const disputable = seed.status === "RESOLVED" || seed.status === "VOID";
+  const windowOpen = !!seed.disputeWindowEndsAt && Date.parse(seed.disputeWindowEndsAt) > Date.now();
+  if (!disputable || !windowOpen) {
+    throw new ApiError({
+      code: "INVALID_TRANSITION",
+      message: "The window to challenge this bet has closed.",
+    });
+  }
+
+  const { dispute } = raiseMockDispute(betId, reason.trim(), CURRENT_USER);
+  return delay({ dispute, bet: { ...BET_DETAIL[betId], serverTime: serverTime() } });
+}
+
+/**
+ * `GET /api/rooms/{slug}/disputes` — the admin queue. Admin only (the page guards,
+ * and this enforces it too). `filter`: OPEN (default) | UPHELD | REJECTED | all.
+ */
+export async function listRoomDisputes(
+  slug: string,
+  filter: "OPEN" | "UPHELD" | "REJECTED" | "all" = "OPEN",
+  scenario: MockScenario = "ok",
+): Promise<RoomDisputesResponse> {
+  const f = fail(scenario);
+  if (f) return f;
+  if (scenario === "empty") return delay({ disputes: [] });
+
+  const room = ROOM_DETAIL[slug];
+  if (!room) {
+    throw new ApiError({ code: "NOT_FOUND", message: "That room doesn’t exist, or you’re not in it." });
+  }
+  if (room.role !== "ADMIN") {
+    throw new ApiError({ code: "NOT_ADMIN", message: "Only a room admin can see the dispute queue." });
+  }
+
+  const rows: DisputeQueueRow[] = [];
+  for (const seed of Object.values(BET_SEEDS)) {
+    if (seed.roomSlug !== slug) continue;
+    for (const dispute of seed.disputes) {
+      if (filter !== "all" && dispute.status !== filter) continue;
+      const winnerIdx = seed.winningOutcomeLabel
+        ? seed.outcomeLabels.indexOf(seed.winningOutcomeLabel)
+        : -1;
+      rows.push({
+        dispute,
+        bet: {
+          id: seed.id,
+          title: seed.title,
+          resolutionCriteria: seed.resolutionCriteria,
+          winningOutcome:
+            winnerIdx >= 0 ? { id: `${seed.id}-out-${winnerIdx}`, label: seed.outcomeLabels[winnerIdx] } : null,
+          poolPaise: BET_DETAIL[seed.id].pool.totalPaise,
+          creator: seed.creator,
+        },
+      });
+    }
+  }
+
+  // Newest first — the freshest freeze is the one the admin hasn't seen.
+  rows.sort((a, b) => Date.parse(b.dispute.createdAt) - Date.parse(a.dispute.createdAt));
+  return delay({ disputes: rows });
+}
+
+/**
+ * `POST /api/disputes/{id}/resolve`. Not route-gated on admin: the lifecycle guard
+ * checks "creator, then admin" in that order, so a creator who's also an admin gets
+ * `BET_DISPUTED` ("someone other than you settles it"), never `NOT_ADMIN` — the
+ * honest denial for the person actually blocked (docs/API.md).
+ */
+export async function resolveDispute(
+  disputeId: string,
+  decision: DisputeDecision,
+  note: string,
+): Promise<ResolveDisputeResponse> {
+  const found = findMockDispute(disputeId);
+  if (!found) throw new ApiError({ code: "NOT_FOUND", message: "No such dispute." });
+  const { seed, dispute } = found;
+
+  if (dispute.status !== "OPEN") {
+    throw new ApiError({ code: "INVALID_TRANSITION", message: "This dispute has already been settled." });
+  }
+  // Creator-check runs before admin-check, unconditionally — a creator can never
+  // adjudicate their own bet, even as a room admin.
+  if (seed.creator.id === CURRENT_USER.id) {
+    throw new ApiError({
+      code: "BET_DISPUTED",
+      message: "You created this bet — someone other than you has to settle it.",
+    });
+  }
+  if (!note.trim()) {
+    throw new ApiError({
+      code: "VALIDATION_FAILED",
+      message: "Your reasoning is required — everyone sees it.",
+      details: { fields: { reason: "Say why." } },
+    });
+  }
+
+  const { dispute: updated } = resolveMockDispute(disputeId, decision, note.trim(), CURRENT_USER);
+  return delay({ dispute: updated, bet: { ...BET_DETAIL[seed.id], serverTime: serverTime() } });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Leaderboard, history, reputation — F6                                      */
+/* -------------------------------------------------------------------------- */
+
+/** `GET /api/rooms/{slug}/leaderboard`. Computed from SETTLED bets only. Pure read. */
+export async function getLeaderboard(
+  slug: string,
+  scenario: MockScenario = "ok",
+): Promise<LeaderboardResponse> {
+  const f = fail(scenario);
+  if (f) return f;
+  if (scenario === "empty") return delay({ rows: [], generatedAt: serverTime() });
+  return delay(LEADERBOARD[slug] ?? { rows: [], generatedAt: serverTime() });
+}
+
+/**
+ * `GET /api/rooms/{slug}/history`. Types + mock only for F6 (contract completeness);
+ * no history screen ships this session. A modest ledger for the caller.
+ */
+export async function getHistory(
+  slug: string,
+  userId: string = CURRENT_USER.id,
+  scenario: MockScenario = "ok",
+): Promise<HistoryResponse> {
+  const f = fail(scenario);
+  if (f) return f;
+  void userId;
+  if (scenario === "empty" || slug !== "euros-2028") return delay({ entries: [], nextCursor: null });
+
+  return delay({
+    entries: [
+      {
+        bet: { id: "clx0bet00006", title: "Opening weekend clean sheets", status: "SETTLED" },
+        outcome: { id: "clx0bet00006-out-0", label: "Arsenal" },
+        stakedPaise: "400000",
+        returnedPaise: "633000",
+        netPaise: "233000",
+        won: true,
+        settledAt: serverTime(),
+      },
+      {
+        bet: { id: "clx0bet00007", title: "Friendly vs Spain — result", status: "VOID" },
+        outcome: { id: "clx0bet00007-out-0", label: "Win" },
+        stakedPaise: "150000",
+        returnedPaise: "150000",
+        netPaise: "0",
+        won: false,
+        settledAt: serverTime(),
+      },
+    ],
+    nextCursor: null,
+  });
+}
+
+/**
+ * `GET /api/rooms/{slug}/members/{userId}/reputation`. A pure read. `CreatorRep`
+ * renders nothing on loading/error, so reputation never blocks or breaks a screen.
+ */
+export async function getReputation(
+  slug: string,
+  userId: string,
+  scenario: MockScenario = "ok",
+): Promise<ReputationResponse> {
+  const f = fail(scenario);
+  if (f) return f;
+  void slug;
+
+  const known = REPUTATION[userId];
+  if (known) return delay(known);
+  const user = ALL_USERS.find((u) => u.id === userId) ?? { id: userId, name: "—", image: null };
+  return delay(defaultReputation(user));
 }

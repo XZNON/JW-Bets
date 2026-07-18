@@ -4,6 +4,8 @@ import { Suspense, use, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { BetTimeline } from "@/components/bet-timeline";
+import { CreatorRep } from "@/components/creator-rep";
+import { DisputePanel } from "@/components/dispute-panel";
 import { LockRevealAnnouncement, revealRowProps, useLockReveal } from "@/components/lock-reveal";
 import { Money } from "@/components/money";
 import { OutcomeRow } from "@/components/outcome-row";
@@ -13,7 +15,7 @@ import { StatusBoard } from "@/components/status-board";
 import { ErrorState, Skeleton, SkeletonRows } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { useAsync } from "@/hooks/use-async";
-import { asBetScenario, getBet } from "@/mocks/api";
+import { asBetScenario, asScenario, getBet } from "@/mocks/api";
 import type { BetDetail } from "@/types/api";
 
 /**
@@ -104,6 +106,10 @@ function BetDetailView({
   const defaultOpenOnClose = bet.status === "CLOSED";
   const outcomes = [...bet.outcomes].sort((a, b) => a.sortOrder - b.sortOrder);
 
+  const repScenario = asScenario(rawMock);
+  const mockQuery = rawMock ? `?mock=${rawMock}` : "";
+  const frozen = bet.status === "DISPUTED";
+
   return (
     <div className="flex flex-col gap-6">
       <LockRevealAnnouncement announce={announce} />
@@ -115,10 +121,32 @@ function BetDetailView({
           </h1>
           <StatusBadge status={bet.status} className="mt-1 shrink-0" />
         </div>
+
+        {/* Creator, with reputation right beneath — the moment someone decides
+            whether to trust the pool. Non-blocking: CreatorRep renders nothing on
+            loading or error, so it never delays or breaks this screen. */}
+        <div className="flex flex-col gap-0.5">
+          <span className="font-sans text-sm text-chalk">
+            by <span className="text-bone">{bet.creator.name}</span>
+          </span>
+          <CreatorRep slug={bet.roomSlug} userId={bet.creator.id} scenario={repScenario} />
+        </div>
+
         {bet.description && <p className="font-sans text-sm text-chalk-dim">{bet.description}</p>}
 
         <StatusBoard status={bet.status} voidReason={bet.voidReason} secondary={statusSecondary(bet)} />
       </header>
+
+      {/* Frozen money should be impossible to miss — the panel sits directly under
+          the status strip, before the outcomes, not buried below them. */}
+      {frozen && (
+        <DisputePanel
+          disputes={bet.disputes}
+          poolPaise={bet.pool.totalPaise}
+          winningOutcomeLabel={winningOutcomeLabel(bet)}
+          cta={disputeCta(bet, mockQuery)}
+        />
+      )}
 
       <section className="flex flex-col gap-1.5">
         <span className="font-sans text-[10px] font-medium uppercase tracking-[0.12em] text-chalk-dim">
@@ -139,7 +167,7 @@ function BetDetailView({
         disputeWindowEndsAt={bet.disputeWindowEndsAt}
       />
 
-      <MyPositionPanel bet={bet} />
+      <MyPositionPanel bet={bet} frozen={frozen} />
 
       <section className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-3">
@@ -173,7 +201,17 @@ function BetDetailView({
       </section>
 
       <PayoutsSection bet={bet} />
-      <DisputesSection bet={bet} />
+
+      {/* Resolved disputes on a bet that isn't currently frozen — a paper trail,
+          rendered as the panel's quieter history rows. The live frozen panel above
+          already owns the DISPUTED case. */}
+      {!frozen && bet.disputes.length > 0 && (
+        <DisputePanel
+          disputes={bet.disputes}
+          poolPaise={bet.pool.totalPaise}
+          winningOutcomeLabel={winningOutcomeLabel(bet)}
+        />
+      )}
 
       <Ctas bet={bet} hasPosition={hasPosition} rawMock={rawMock} />
     </div>
@@ -224,7 +262,7 @@ function statusSecondary(bet: BetDetail): React.ReactNode {
  * "What am I in for" — placed above the outcome table on purpose, because
  * that question beats "what's the board doing" (F3's brief).
  */
-function MyPositionPanel({ bet }: { bet: BetDetail }) {
+function MyPositionPanel({ bet, frozen }: { bet: BetDetail; frozen: boolean }) {
   if (bet.myPositions.length === 0) {
     return (
       <section className="rounded-md border border-dashed border-rule-strong bg-panel/30 px-4 py-4 text-center">
@@ -261,8 +299,25 @@ function MyPositionPanel({ bet }: { bet: BetDetail }) {
           <span className="font-sans text-[10px] font-medium uppercase tracking-[0.12em] text-chalk-dim">
             You’d get back
           </span>
-          <Money paise={bet.myProjectedReturnPaise} provisional={bet.provisional} tone="brass" size="xl" />
-          {bet.provisional && <ProvisionalNote />}
+          {frozen ? (
+            // Frozen, not final: sindoor + dashed, and no brass — nobody's getting
+            // this until the dispute is settled, so it must not read as a promise.
+            <Money
+              paise={bet.myProjectedReturnPaise}
+              tone="sindoor"
+              size="xl"
+              className="rule-dashed chalk-dust font-normal"
+            />
+          ) : (
+            <Money paise={bet.myProjectedReturnPaise} provisional={bet.provisional} tone="brass" size="xl" />
+          )}
+          {frozen ? (
+            <p className="font-sans text-xs leading-relaxed text-chalk-dim">
+              Frozen until the dispute is settled. If it’s upheld, this is refunded instead.
+            </p>
+          ) : (
+            bet.provisional && <ProvisionalNote />
+          )}
         </div>
       )}
 
@@ -331,25 +386,31 @@ function PayoutsSection({ bet }: { bet: BetDetail }) {
   );
 }
 
-function DisputesSection({ bet }: { bet: BetDetail }) {
-  if (bet.disputes.length === 0) return null;
+/** The resolved winner's label, for the dispute panel's "what happens next" copy. */
+function winningOutcomeLabel(bet: BetDetail): string | null {
+  if (!bet.winningOutcomeId) return null;
+  return bet.outcomes.find((o) => o.id === bet.winningOutcomeId)?.label ?? null;
+}
 
-  return (
-    <section className="flex flex-col gap-3 rounded-md border border-sindoor/40 bg-sindoor/[0.06] p-4">
-      <h2 className="font-display text-lg font-semibold tracking-wide text-sindoor">Disputed</h2>
-      <div className="flex flex-col gap-3">
-        {bet.disputes.map((d) => (
-          <div key={d.id} className="flex flex-col gap-1">
-            <p className="font-sans text-xs text-chalk-dim">
-              Raised by {d.raisedBy.name} ·{" "}
-              {d.status === "OPEN" ? "awaiting a ruling" : d.status === "UPHELD" ? "upheld" : "rejected"}
-            </p>
-            <p className="font-sans text-sm text-bone">{d.reason}</p>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
+/**
+ * The frozen panel's action. An admin who didn't create the bet is sent to the
+ * queue to rule on it; the creator is told, plainly, that this one isn't theirs to
+ * settle — the whole point of the dispute backstop (docs/API.md).
+ */
+function disputeCta(bet: BetDetail, mockQuery: string): React.ReactNode {
+  if (bet.isRoomAdmin && !bet.isCreator) {
+    return (
+      <Button asChild size="touch" variant="destructive">
+        <Link href={`/rooms/${bet.roomSlug}/disputes${mockQuery}`}>Rule on it →</Link>
+      </Button>
+    );
+  }
+  if (bet.isCreator) {
+    return (
+      <p className="font-sans text-xs text-chalk-dim">Someone other than you settles this one.</p>
+    );
+  }
+  return null;
 }
 
 /**

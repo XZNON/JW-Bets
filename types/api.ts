@@ -185,11 +185,24 @@ export interface Payout {
   confirmedAt: IsoTimestamp | null;
 }
 
+/**
+ * What a dispute was raised against — recorded, not derived: raising a dispute flips
+ * the bet to `DISPUTED`, which destroys the evidence of what was frozen. Its polarity
+ * decides what `UPHELD` / `REJECTED` do (docs/API.md's "Disputes — B7" table).
+ */
+export type DisputeAgainst = "RESOLVED" | "VOID";
+
 export interface Dispute {
   id: string;
+  /** The bet this dispute freezes. */
+  betId: string;
   raisedBy: UserRef;
   reason: string;
   status: DisputeStatus;
+  /** `RESOLVED` (a normal resolution) or `VOID` (a pending creator void). */
+  raisedAgainst: DisputeAgainst;
+  /** The admin's reasoning, set on resolve. `null` until then. */
+  resolutionNote: string | null;
   createdAt: IsoTimestamp;
   resolvedAt: IsoTimestamp | null;
   resolvedBy: UserRef | null;
@@ -466,6 +479,131 @@ export interface MarkPayoutSentResponse {
 export interface ConfirmPayoutResponse {
   payout: Payout;
   bet: BetDetail;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Disputes — F6                                                               */
+/* -------------------------------------------------------------------------- */
+
+/** `POST /api/bets/{betId}/disputes`. A reason is required. */
+export interface RaiseDisputeRequest {
+  reason: string;
+}
+
+/** 201 from `POST /api/bets/{betId}/disputes`. Bet comes back `DISPUTED`. */
+export interface RaiseDisputeResponse {
+  dispute: Dispute;
+  bet: BetDetail;
+}
+
+/**
+ * One row of the admin queue. The `resolutionCriteria` ships with the dispute
+ * deliberately — it's the document the admin is adjudicating against.
+ */
+export interface DisputeQueueRow {
+  dispute: Dispute;
+  bet: {
+    id: string;
+    title: string;
+    resolutionCriteria: string;
+    /** `null` when the dispute was raised against a pending void. */
+    winningOutcome: { id: string; label: string } | null;
+    poolPaise: PaiseString;
+    creator: UserRef;
+  };
+}
+
+/** `GET /api/rooms/{slug}/disputes`. Admin only. Filterable by status. */
+export interface RoomDisputesResponse {
+  disputes: DisputeQueueRow[];
+}
+
+export type DisputeDecision = "UPHELD" | "REJECTED";
+
+/** `POST /api/disputes/{id}/resolve`. */
+export interface ResolveDisputeRequest {
+  decision: DisputeDecision;
+  note: string;
+}
+
+export interface ResolveDisputeResponse {
+  dispute: Dispute;
+  bet: BetDetail;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Leaderboard, history, reputation — F6 (B8's contract)                       */
+/* -------------------------------------------------------------------------- */
+
+/** A pointer to the bet behind a leaderboard callout. */
+export interface BetPointer {
+  betId: string;
+  title: string;
+}
+
+/**
+ * One row of `GET /api/rooms/{slug}/leaderboard`. Computed from `SETTLED` bets
+ * only — a refund is not a win, a resolved-but-unpaid bet is not money.
+ */
+export interface LeaderboardRow {
+  rank: number;
+  user: UserRef;
+  /** Signed: `returnedPaise - stakedPaise`. The number people screenshot. */
+  netPaise: PaiseString;
+  stakedPaise: PaiseString;
+  returnedPaise: PaiseString;
+  betsPlaced: number;
+  betsWon: number;
+  /** A display string, not a float to compute with. */
+  winRatePct: string;
+  biggestWinPaise: PaiseString;
+  /** `null` when they've never won one. */
+  biggestWin: BetPointer | null;
+  worstCallPaise: PaiseString;
+  /** `null` when they've never lost one. */
+  worstCall: BetPointer | null;
+}
+
+export interface LeaderboardResponse {
+  rows: LeaderboardRow[];
+  generatedAt: IsoTimestamp;
+}
+
+/** One row of `GET /api/rooms/{slug}/history`. */
+export interface HistoryEntry {
+  bet: { id: string; title: string; status: BetStatus };
+  outcome: { id: string; label: string };
+  stakedPaise: PaiseString;
+  returnedPaise: PaiseString;
+  netPaise: PaiseString;
+  won: boolean;
+  settledAt: IsoTimestamp;
+}
+
+export interface HistoryResponse {
+  entries: HistoryEntry[];
+  nextCursor: string | null;
+}
+
+/**
+ * `GET /api/rooms/{slug}/members/{userId}/reputation`. Load-bearing, not
+ * decoration: reputation is the only enforcement mechanism the app has, so it's
+ * surfaced next to a creator's name when someone's deciding whether to bet in.
+ */
+export interface ReputationResponse {
+  user: UserRef;
+  betsCreated: number;
+  betsSettled: number;
+  /** Display string, e.g. "100.0". */
+  settledPct: string;
+  /** Display string, e.g. "51.4". */
+  avgPayoutHours: string;
+  /** Pre-humanised server-side so every surface says it the same way. */
+  avgPayoutLabel: string;
+  disputesAgainst: number;
+  disputesUpheld: number;
+  /** Non-zero is a warning: money owed that hasn't gone out. */
+  outstandingPayoutCount: number;
 }
 
 /* -------------------------------------------------------------------------- */

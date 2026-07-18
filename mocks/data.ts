@@ -12,6 +12,7 @@ import type {
   Contribution,
   ContribStatus,
   Dispute,
+  LeaderboardResponse,
   LockSummary,
   Outcome,
   Payout,
@@ -19,6 +20,7 @@ import type {
   ReconcileResponse,
   ReconcileRow,
   ReconcileTotals,
+  ReputationResponse,
   RoomDetail,
   RoomMember,
   RoomSummary,
@@ -146,7 +148,9 @@ export const ROOM_DETAIL: Record<string, Omit<RoomDetail, "serverTime">> = {
     memberCount: 18,
     createdBy: DAVE,
     createdAt: at(-46 * DAY),
-    openDisputeCount: 1,
+    // Two OPEN disputes in this room: clx0bet00005 (raised against a RESOLVED) and
+    // clx0bet00012 (raised against a creator VOID) — both polarities, both waiting on Dave.
+    openDisputeCount: 2,
   },
   random: {
     id: "clx0room0002",
@@ -916,10 +920,15 @@ export const BET_SEEDS: Record<string, BetSeed> = {
     disputes: [
       {
         id: "d001",
+        betId: "clx0bet00005",
         raisedBy: PRIYA,
         reason:
           "The official timing mat glitched at the 30k marker and Arjun’s splits don’t reconcile — his own watch has him finishing at 4:03, a minute either side of the cutoff. Asking for the watch time to stand instead of the mat’s.",
         status: "OPEN",
+        // Raised against a normal resolution (winner "Yes") — uphold voids and
+        // refunds, reject lets the result stand. The RESOLVED polarity in the queue.
+        raisedAgainst: "RESOLVED",
+        resolutionNote: null,
         createdAt: at(-6 * DAY),
         resolvedAt: null,
         resolvedBy: null,
@@ -964,7 +973,25 @@ export const BET_SEEDS: Record<string, BetSeed> = {
       { id: "c044", user: MEERA, outcome: 0, amountPaise: 200000n, status: "CONFIRMED", placedAt: at(-25 * DAY), confirmedAt: at(-24 * DAY) },
       { id: "c045", user: ROHIT, outcome: 1, amountPaise: 400000n, status: "CONFIRMED", placedAt: at(-25 * DAY), confirmedAt: at(-24 * DAY) },
     ],
-    disputes: [],
+    // A dispute that was raised and REJECTED — the result stood and the bet went
+    // on to settle. Feeds the queue's Rejected/All filters and the DisputePanel's
+    // quieter resolved-history row.
+    disputes: [
+      {
+        id: "d003",
+        betId: "clx0bet00006",
+        raisedBy: PRIYA,
+        reason:
+          "Villa kept a clean sheet in the late kickoff that the stats page hadn’t updated when the call was made — asking for a recount before payouts.",
+        status: "REJECTED",
+        raisedAgainst: "RESOLVED",
+        resolutionNote:
+          "Checked the official page after the late game posted — Arsenal still had the most clean sheets across the weekend. The call stands.",
+        createdAt: at(-21 * DAY),
+        resolvedAt: at(-20 * DAY),
+        resolvedBy: SAM,
+      },
+    ],
     generatePayouts: true,
     canPlaceBet: false,
     canDispute: false,
@@ -1318,6 +1345,70 @@ export const BET_SEEDS: Record<string, BetSeed> = {
       { id: "c201", user: PRIYA, outcome: 1, amountPaise: 300000n, status: "SENT", placedAt: at(-5 * HOUR), sentAt: at(-4 * HOUR) },
     ],
     disputes: [],
+    generatePayouts: false,
+    canPlaceBet: false,
+    canDispute: false,
+    isRoomAdmin: true,
+  },
+
+  /**
+   * F6's second dispute polarity: a creator VOID that a bettor is contesting. Meera
+   * called the match off (a provisional void, its own 24h window); Arjun, who's in
+   * for real money, disputed the void before the window shut. So the bet is frozen
+   * DISPUTED, and the open dispute's `raisedAgainst` is `VOID` — the queue's second
+   * polarity, where *uphold* reverses the void and *reject* confirms it. No winner
+   * was ever called (voided straight from LOCKED), so `winningOutcomeLabel` is null,
+   * which is the queue's `winningOutcome: null` case. Creator is Meera, not Dave, so
+   * Dave (the room admin) can actually rule on it.
+   */
+  "clx0bet00012": {
+    id: "clx0bet00012",
+    roomSlug: "euros-2028",
+    title: "Sunday five-a-side — Reds or Blues?",
+    description: "Winner takes it. Draw after 40 minutes goes to a penalty shootout.",
+    resolutionCriteria:
+      "Final score after 40 minutes, or the shootout result if level. Whoever’s keeping score on the WhatsApp group calls it.",
+    creator: MEERA,
+    status: "DISPUTED",
+    provisional: false,
+    upiId: "meera@oksbi",
+    upiQrUrl: null,
+    rakeEnabled: false,
+    rakeBps: 0,
+    opensAt: at(-6 * DAY),
+    closesAt: at(-3 * DAY),
+    reconcileBy: at(-2 * DAY),
+    eventAt: at(-2 * DAY),
+    lockedAt: at(-2 * DAY),
+    resolvedAt: null,
+    // Voided by the creator, then frozen by the dispute. The void's window is still
+    // open — that's what made the void disputable in the first place.
+    voidedAt: at(-20 * HOUR),
+    voidReason: "Two players never showed and we played 3-a-side instead — not the same game, calling it off.",
+    disputeWindowEndsAt: at(4 * HOUR),
+    outcomeLabels: ["Reds", "Blues"],
+    winningOutcomeLabel: null,
+    contributions: [
+      { id: "c210", user: DAVE, outcome: 0, amountPaise: 200000n, status: "CONFIRMED", placedAt: at(-5 * DAY), confirmedAt: at(-5 * DAY) },
+      { id: "c211", user: SAM, outcome: 0, amountPaise: 250000n, status: "CONFIRMED", placedAt: at(-5 * DAY), confirmedAt: at(-4 * DAY) },
+      { id: "c212", user: ARJUN, outcome: 1, amountPaise: 300000n, status: "CONFIRMED", placedAt: at(-4 * DAY), confirmedAt: at(-4 * DAY) },
+      { id: "c213", user: PRIYA, outcome: 1, amountPaise: 400000n, status: "CONFIRMED", placedAt: at(-4 * DAY), confirmedAt: at(-3 * DAY) },
+    ],
+    disputes: [
+      {
+        id: "d002",
+        betId: "clx0bet00012",
+        raisedBy: ARJUN,
+        reason:
+          "We finished the game — 3-a-side is still five-a-side rules and the Blues won 6–4. Meera’s on the Reds and only called it off once we were losing. Asking for the result to stand.",
+        status: "OPEN",
+        raisedAgainst: "VOID",
+        resolutionNote: null,
+        createdAt: at(-16 * HOUR),
+        resolvedAt: null,
+        resolvedBy: null,
+      },
+    ],
     generatePayouts: false,
     canPlaceBet: false,
     canDispute: false,
@@ -1801,6 +1892,117 @@ export function confirmMockPayout(payoutId: string): { betId: string; payout: Pa
   return { betId: found.betId, payout };
 }
 
+/* -------------------------------------------------------------------------- */
+/* Disputes — F6                                                              */
+/* -------------------------------------------------------------------------- */
+
+let disputeSeq = 0;
+
+/** Finds a dispute across every seed, for the resolve guards. */
+export function findMockDispute(
+  disputeId: string,
+): { seed: BetSeed; dispute: Dispute } | undefined {
+  for (const seed of Object.values(BET_SEEDS)) {
+    const dispute = seed.disputes.find((d) => d.id === disputeId);
+    if (dispute) return { seed, dispute };
+  }
+  return undefined;
+}
+
+/**
+ * `POST /api/bets/{betId}/disputes`. Freezes the bet → DISPUTED and records
+ * `raisedAgainst` from the PRE-freeze status (docs/API.md: recorded, not derived,
+ * because the freeze destroys the evidence of what was frozen). Guarding — empty
+ * reason, already-open, wrong state — is `mocks/api.ts`'s job.
+ */
+export function raiseMockDispute(betId: string, reason: string, raisedBy: UserRef): { dispute: Dispute } {
+  const seed = BET_SEEDS[betId];
+  const raisedAgainst: Dispute["raisedAgainst"] = seed.status === "VOID" ? "VOID" : "RESOLVED";
+  const dispute: Dispute = {
+    id: `d-mock-${(disputeSeq += 1)}`,
+    betId,
+    raisedBy,
+    reason,
+    status: "OPEN",
+    raisedAgainst,
+    resolutionNote: null,
+    createdAt: serverTime(),
+    resolvedAt: null,
+    resolvedBy: null,
+  };
+  seed.disputes = [dispute, ...seed.disputes];
+  seed.status = "DISPUTED";
+  rebuildAndSync(betId);
+
+  const room = ROOM_DETAIL[seed.roomSlug];
+  if (room && room.role === "ADMIN") room.openDisputeCount += 1;
+
+  return { dispute };
+}
+
+/**
+ * `POST /api/disputes/{id}/resolve`. Applies the four-cell polarity table from
+ * docs/API.md — the end state depends on `raisedAgainst` × `decision`. A REJECTED
+ * dispute expires the window for good (past `disputeWindowEndsAt`), so a second
+ * dispute can't re-freeze it. Guarding (creator-barred, already-resolved) is
+ * `mocks/api.ts`'s job. `resolvedBy` is the acting admin.
+ */
+export function resolveMockDispute(
+  disputeId: string,
+  decision: Dispute["status"] & ("UPHELD" | "REJECTED"),
+  note: string,
+  resolvedBy: UserRef,
+): { dispute: Dispute } {
+  const found = findMockDispute(disputeId)!;
+  const { seed, dispute } = found;
+  const now = serverTime();
+  const past = new Date(Date.now() - 1000).toISOString();
+
+  dispute.status = decision;
+  dispute.resolutionNote = note;
+  dispute.resolvedBy = resolvedBy;
+  dispute.resolvedAt = now;
+
+  const refundNow = () => {
+    seed.status = "VOID";
+    seed.provisional = false;
+    seed.voidedAt = now;
+    seed.disputeWindowEndsAt = past;
+    seed.refundAll = true;
+    seed.generatePayouts = false;
+  };
+
+  if (dispute.raisedAgainst === "RESOLVED") {
+    if (decision === "UPHELD") {
+      // Result thrown out — everyone refunded now, no rake.
+      seed.voidReason = "Dispute upheld — the result was thrown out. Everyone’s refunded, no rake.";
+      refundNow();
+    } else {
+      // Result stands; window closes for good so it can't be re-frozen.
+      seed.status = "RESOLVED";
+      seed.disputeWindowEndsAt = past;
+    }
+  } else {
+    if (decision === "UPHELD") {
+      // The void is reversed — the result stands, nobody refunded.
+      seed.status = "RESOLVED";
+      seed.voidedAt = null;
+      seed.voidReason = null;
+      seed.disputeWindowEndsAt = past;
+    } else {
+      // The call-off stands — everyone refunded now.
+      refundNow();
+    }
+  }
+
+  rebuildAndSync(seed.id);
+
+  const room = ROOM_DETAIL[seed.roomSlug];
+  if (room && room.role === "ADMIN" && room.openDisputeCount > 0) room.openDisputeCount -= 1;
+
+  return { dispute };
+}
+
 /** `POST /api/bets/{betId}/reopen`. `CLOSED → OPEN`, only before lock. */
 export function reopenMockBet(betId: string, newClosesAt?: string): void {
   const seed = BET_SEEDS[betId];
@@ -1816,6 +2018,196 @@ export function closeMockBet(betId: string): void {
   seed.closesAt = serverTime();
   rebuildAndSync(betId);
 }
+
+/* -------------------------------------------------------------------------- */
+/* Leaderboard & reputation — F6 (B8's contract)                              */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The leaderboard, per room. Computed from SETTLED bets only (docs/API.md) — the
+ * numbers here stand in for what B8 will aggregate off the payout rows. `netPaise`
+ * is signed (`returnedPaise - stakedPaise`); `winRatePct` is a display string, never
+ * a float to recompute. `biggestWin` / `worstCall` point at real fixture bet ids so
+ * the callout links land on a real screen.
+ */
+export const LEADERBOARD: Record<string, LeaderboardResponse> = {
+  "euros-2028": {
+    rows: [
+      {
+        rank: 1,
+        user: SAM,
+        netPaise: "1240000",
+        stakedPaise: "5000000",
+        returnedPaise: "6240000",
+        betsPlaced: 14,
+        betsWon: 9,
+        winRatePct: "64.3",
+        biggestWinPaise: "800000",
+        biggestWin: { betId: "clx0bet00006", title: "Opening weekend clean sheets" },
+        worstCallPaise: "-450000",
+        worstCall: { betId: "clx0bet00004", title: "Top scorer by January" },
+      },
+      {
+        rank: 2,
+        user: ROHIT,
+        netPaise: "600000",
+        stakedPaise: "4000000",
+        returnedPaise: "4600000",
+        betsPlaced: 11,
+        betsWon: 6,
+        winRatePct: "54.5",
+        biggestWinPaise: "700000",
+        biggestWin: { betId: "clx0bet00005", title: "Does Arjun finish the marathon under 4h?" },
+        worstCallPaise: "-300000",
+        worstCall: { betId: "clx0bet00002", title: "Will Dave text his ex before Christmas?" },
+      },
+      {
+        // Dave — mid-table, and the caller, so his row is the highlighted one.
+        rank: 3,
+        user: DAVE,
+        netPaise: "150000",
+        stakedPaise: "3000000",
+        returnedPaise: "3150000",
+        betsPlaced: 14,
+        betsWon: 7,
+        winRatePct: "50.0",
+        biggestWinPaise: "500000",
+        biggestWin: { betId: "clx0bet00006", title: "Opening weekend clean sheets" },
+        worstCallPaise: "-400000",
+        worstCall: { betId: "clx0bet00004", title: "Top scorer by January" },
+      },
+      {
+        rank: 4,
+        user: PRIYA,
+        netPaise: "-100000",
+        stakedPaise: "2500000",
+        returnedPaise: "2400000",
+        betsPlaced: 10,
+        betsWon: 4,
+        winRatePct: "40.0",
+        biggestWinPaise: "350000",
+        biggestWin: { betId: "clx0bet00002", title: "Will Dave text his ex before Christmas?" },
+        worstCallPaise: "-600000",
+        worstCall: { betId: "clx0bet00005", title: "Does Arjun finish the marathon under 4h?" },
+      },
+      {
+        // Never won a settled bet — biggestWin is null, and the callout has to
+        // handle a member with nothing to boast about.
+        rank: 5,
+        user: MEERA,
+        netPaise: "-300000",
+        stakedPaise: "600000",
+        returnedPaise: "300000",
+        betsPlaced: 3,
+        betsWon: 0,
+        winRatePct: "0.0",
+        biggestWinPaise: "0",
+        biggestWin: null,
+        worstCallPaise: "-300000",
+        worstCall: { betId: "clx0bet00007", title: "Friendly vs Spain — result" },
+      },
+      {
+        // The brutal one at the bottom, and the room's single worst call.
+        rank: 6,
+        user: ARJUN,
+        netPaise: "-3300000",
+        stakedPaise: "4500000",
+        returnedPaise: "1200000",
+        betsPlaced: 12,
+        betsWon: 2,
+        winRatePct: "16.7",
+        biggestWinPaise: "200000",
+        biggestWin: { betId: "clx0bet00002", title: "Will Dave text his ex before Christmas?" },
+        worstCallPaise: "-1500000",
+        worstCall: { betId: "clx0bet00005", title: "Does Arjun finish the marathon under 4h?" },
+      },
+    ],
+    generatedAt: at(-5 * MINUTE),
+  },
+  // Nothing has settled here yet — the empty leaderboard, reachable by clicking.
+  random: { rows: [], generatedAt: at(-1 * MINUTE) },
+  office: { rows: [], generatedAt: at(-1 * MINUTE) },
+};
+
+/**
+ * Creator reputation, per user. Load-bearing, not decoration (docs/API.md): the
+ * warning variants — a slow payer, someone with money still owed, disputes upheld
+ * against them — are exactly what someone deciding whether to bet into a pool needs
+ * to see next to the creator's name. `avgPayoutLabel` is pre-humanised so every
+ * surface says it the same way.
+ */
+export const REPUTATION: Record<string, ReputationResponse> = {
+  // Dave — spotless. 14/14, pays out fast.
+  [DAVE.id]: {
+    user: DAVE,
+    betsCreated: 14,
+    betsSettled: 14,
+    settledPct: "100.0",
+    avgPayoutHours: "51.4",
+    avgPayoutLabel: "about 2 days",
+    disputesAgainst: 1,
+    disputesUpheld: 0,
+    outstandingPayoutCount: 0,
+  },
+  // Sam — settles, but slowly. The ember "pays out in about a week" variant.
+  [SAM.id]: {
+    user: SAM,
+    betsCreated: 9,
+    betsSettled: 8,
+    settledPct: "88.9",
+    avgPayoutHours: "162.4",
+    avgPayoutLabel: "about a week",
+    disputesAgainst: 2,
+    disputesUpheld: 0,
+    outstandingPayoutCount: 0,
+  },
+  // Priya — settles fine, but has a payout still owed right now. The ember-only
+  // variant (money held, nothing upheld against her).
+  [PRIYA.id]: {
+    user: PRIYA,
+    betsCreated: 7,
+    betsSettled: 6,
+    settledPct: "85.7",
+    avgPayoutHours: "44.0",
+    avgPayoutLabel: "about 2 days",
+    disputesAgainst: 0,
+    disputesUpheld: 0,
+    outstandingPayoutCount: 1,
+  },
+  // Meera — the full warning: money still owed and a dispute upheld against her.
+  [MEERA.id]: {
+    user: MEERA,
+    betsCreated: 6,
+    betsSettled: 3,
+    settledPct: "50.0",
+    avgPayoutHours: "205.0",
+    avgPayoutLabel: "over a week",
+    disputesAgainst: 3,
+    disputesUpheld: 1,
+    outstandingPayoutCount: 2,
+  },
+};
+
+/** A neutral default for a creator with no track record yet — a new room member. */
+export function defaultReputation(user: UserRef): ReputationResponse {
+  return {
+    user,
+    betsCreated: 0,
+    betsSettled: 0,
+    settledPct: "0.0",
+    avgPayoutHours: "0.0",
+    avgPayoutLabel: "no history yet",
+    disputesAgainst: 0,
+    disputesUpheld: 0,
+    outstandingPayoutCount: 0,
+  };
+}
+
+/** Every seeded user, so reputation lookups can resolve a UserRef by id. */
+export const ALL_USERS: UserRef[] = [
+  DAVE, SAM, PRIYA, ARJUN, MEERA, ROHIT, ISHAAN, DIVYA, KARTHIK, AYESHA, WEI,
+  FARAH, NIKHIL, ZOYA, TANMAY, LEELA, OMAR, SIMRAN, ADITYA, NOOR,
+];
 
 /** `POST /api/bets/{betId}/publish`. `DRAFT → OPEN`. Puts the bet in its room's list. */
 export function publishMockBet(betId: string): void {

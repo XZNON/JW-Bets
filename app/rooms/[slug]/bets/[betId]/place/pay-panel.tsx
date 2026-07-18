@@ -4,11 +4,12 @@ import { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { CopyButton } from "@/components/copy-button";
+import { CreatorRep } from "@/components/creator-rep";
 import { Money } from "@/components/money";
 import { Button } from "@/components/ui/button";
 import { formatPaise } from "@/lib/money";
 import { cn } from "@/lib/utils";
-import { markContributionSent } from "@/mocks/api";
+import { markContributionSent, type MockScenario } from "@/mocks/api";
 import { isApiError, type BetDetail, type Contribution, type Position } from "@/types/api";
 
 /**
@@ -42,11 +43,13 @@ export interface PayPanelProps {
   contribution: Contribution;
   position: Position;
   backHref: string;
+  /** Threaded so reputation honours `?mock=` (and hides on `?mock=error`). */
+  scenario?: MockScenario;
   /** Resets the parent back to phase "compose" — the top-up loop. */
   onPlaceMore: () => void;
 }
 
-export function PayPanel({ bet, outcomeLabel, contribution, position, backHref, onPlaceMore }: PayPanelProps) {
+export function PayPanel({ bet, outcomeLabel, contribution, position, backHref, scenario = "ok", onPlaceMore }: PayPanelProps) {
   const [sent, setSent] = useState(contribution.status !== "PENDING");
   const [sending, setSending] = useState(false);
   const [note, setNote] = useState<{ tone: "moss" | "bone"; message: string } | null>(null);
@@ -108,9 +111,14 @@ export function PayPanel({ bet, outcomeLabel, contribution, position, backHref, 
         </span>
       </section>
 
-      <h2 className="inline-flex flex-wrap items-baseline gap-1.5 font-display text-lg font-semibold tracking-wide text-bone">
-        Send <Money paise={contribution.amountPaise} tone="bone" size="lg" /> to {bet.creator.name}
-      </h2>
+      <div className="flex flex-col gap-1">
+        <h2 className="inline-flex flex-wrap items-baseline gap-1.5 font-display text-lg font-semibold tracking-wide text-bone">
+          Send <Money paise={contribution.amountPaise} tone="bone" size="lg" /> to {bet.creator.name}
+        </h2>
+        {/* Reputation at the point of payment — who you're trusting to pay you back.
+            Non-blocking: renders nothing on loading or error. */}
+        <CreatorRep slug={bet.roomSlug} userId={bet.creator.id} scenario={scenario} />
+      </div>
 
       {bet.upiQrUrl ? (
         <>

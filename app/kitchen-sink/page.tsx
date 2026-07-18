@@ -2,6 +2,9 @@ import { AppShell } from "@/components/app-shell";
 import { BetTimeline } from "@/components/bet-timeline";
 import { CopyButton } from "@/components/copy-button";
 import { Countdown } from "@/components/countdown";
+import { CreatorRep } from "@/components/creator-rep";
+import { DisputePanel } from "@/components/dispute-panel";
+import { CalloutCard, LeaderRow, PodiumCard } from "@/components/leaderboard";
 import { Money } from "@/components/money";
 import { Odds } from "@/components/odds";
 import { OutcomeRow } from "@/components/outcome-row";
@@ -11,6 +14,7 @@ import { RoleBadge } from "@/components/role-badge";
 import { EmptyState, ErrorState, Skeleton, SkeletonRows } from "@/components/states";
 import { StatusBoard } from "@/components/status-board";
 import { BET_STATUS_COPY, StatusBadge, type BetStatus } from "@/components/status-badge";
+import { disputeConsequences } from "@/lib/dispute-consequences";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -25,7 +29,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import type { Outcome } from "@/types/api";
+import type { Dispute, LeaderboardRow, Outcome } from "@/types/api";
 import { LockRevealDemo } from "./lock-reveal-demo";
 import { LockSummaryDemo } from "./lock-summary-demo";
 
@@ -152,6 +156,127 @@ const PALETTE = [
   { name: "moss", hex: "#7A9161", job: "Confirmed, settled, paid." },
   { name: "ember", hex: "#D97B3C", job: "Held — waiting on a person." },
 ];
+
+/* -------------------------------------------------------------------------- */
+/* F6 demo data — disputes and leaderboard.                                     */
+/* -------------------------------------------------------------------------- */
+
+const ref = Date.now();
+const iso = (offsetMs: number) => new Date(ref + offsetMs).toISOString();
+const demoUser = (id: string, name: string) => ({ id, name, image: null });
+
+const DEMO_DISPUTE_RESOLVED: Dispute = {
+  id: "ks-d-res",
+  betId: "ks-bet",
+  raisedBy: demoUser("ks-priya", "Priya"),
+  reason:
+    "The timing mat glitched at 30k and Arjun’s splits don’t reconcile — his watch has him at 4:03. Asking for the watch time to stand.",
+  status: "OPEN",
+  raisedAgainst: "RESOLVED",
+  resolutionNote: null,
+  createdAt: iso(-6 * HOUR),
+  resolvedAt: null,
+  resolvedBy: null,
+};
+
+const DEMO_DISPUTE_VOID: Dispute = {
+  id: "ks-d-void",
+  betId: "ks-bet",
+  raisedBy: demoUser("ks-arjun", "Arjun"),
+  reason: "We finished the game 3-a-side and the Blues won 6–4. Meera only called it off once she was losing.",
+  status: "OPEN",
+  raisedAgainst: "VOID",
+  resolutionNote: null,
+  createdAt: iso(-3 * HOUR),
+  resolvedAt: null,
+  resolvedBy: null,
+};
+
+const DEMO_DISPUTE_UPHELD: Dispute = {
+  id: "ks-d-up",
+  betId: "ks-bet",
+  raisedBy: demoUser("ks-priya", "Priya"),
+  reason: "Match abandoned at half time; the criteria say a 90-minute result.",
+  status: "UPHELD",
+  raisedAgainst: "RESOLVED",
+  resolutionNote: "Abandoned game, the criteria are explicit about a full 90. Voided and refunded.",
+  createdAt: iso(-2 * 24 * HOUR),
+  resolvedAt: iso(-1 * 24 * HOUR),
+  resolvedBy: demoUser("ks-sam", "Sam"),
+};
+
+const DEMO_DISPUTE_REJECTED: Dispute = {
+  id: "ks-d-rej",
+  betId: "ks-bet",
+  raisedBy: demoUser("ks-priya", "Priya"),
+  reason: "Villa kept a clean sheet in the late game the stats page hadn’t posted yet — asking for a recount.",
+  status: "REJECTED",
+  raisedAgainst: "RESOLVED",
+  resolutionNote: "Checked the page once the late game posted — Arsenal still top the clean sheets. The call stands.",
+  createdAt: iso(-2 * 24 * HOUR),
+  resolvedAt: iso(-1 * 24 * HOUR),
+  resolvedBy: demoUser("ks-sam", "Sam"),
+};
+
+const LB_PODIUM: LeaderboardRow = {
+  rank: 1,
+  user: demoUser("ks-sam", "Sam"),
+  netPaise: "1240000",
+  stakedPaise: "5000000",
+  returnedPaise: "6240000",
+  betsPlaced: 14,
+  betsWon: 9,
+  winRatePct: "64.3",
+  biggestWinPaise: "800000",
+  biggestWin: { betId: "ks-bet", title: "Dave texts his ex by Christmas" },
+  worstCallPaise: "-450000",
+  worstCall: { betId: "ks-bet", title: "Who wins the league?" },
+};
+
+const LB_UP: LeaderboardRow = {
+  rank: 2,
+  user: demoUser("ks-rohit", "Rohit Balasubramanian"),
+  netPaise: "600000",
+  stakedPaise: "4000000",
+  returnedPaise: "4600000",
+  betsPlaced: 11,
+  betsWon: 6,
+  winRatePct: "54.5",
+  biggestWinPaise: "700000",
+  biggestWin: { betId: "ks-bet", title: "Marathon under 4h" },
+  worstCallPaise: "-300000",
+  worstCall: { betId: "ks-bet", title: "Rain on Sunday" },
+};
+
+const LB_YOU: LeaderboardRow = {
+  rank: 3,
+  user: demoUser("ks-dave", "Dave"),
+  netPaise: "150000",
+  stakedPaise: "3000000",
+  returnedPaise: "3150000",
+  betsPlaced: 14,
+  betsWon: 7,
+  winRatePct: "50.0",
+  biggestWinPaise: "500000",
+  biggestWin: { betId: "ks-bet", title: "Clean sheets" },
+  worstCallPaise: "-400000",
+  worstCall: { betId: "ks-bet", title: "Top scorer" },
+};
+
+const LB_DOWN: LeaderboardRow = {
+  rank: 6,
+  user: demoUser("ks-arjun", "Arjun"),
+  netPaise: "-3300000",
+  stakedPaise: "4500000",
+  returnedPaise: "1200000",
+  betsPlaced: 12,
+  betsWon: 2,
+  winRatePct: "16.7",
+  biggestWinPaise: "200000",
+  biggestWin: { betId: "ks-bet", title: "Dave texts his ex" },
+  worstCallPaise: "-1500000",
+  worstCall: { betId: "ks-bet", title: "Marathon under 4h" },
+};
 
 /**
  * Stands in for the `serverTime` every bet-carrying API response includes. Behind an
@@ -748,6 +873,117 @@ export default async function KitchenSink() {
           note="One shape, two sources (F5): the dialog renders the client's own buildLockPreview(); the post-commit panel renders the server's returned lockSummary — never the client's copy. Dashed before, .rule-solid after."
         >
           <LockSummaryDemo />
+        </Section>
+
+        {/* ------------------------------------------------------------------ */}
+        {/* Added by F6. -------------------------------------------------------*/}
+        <Section
+          title="Dispute panel"
+          note="The unmissable frozen treatment: sindoor, the pool held (sindoor + dashed — frozen money looks frozen, not merely provisional), the reason quoted, and one plain sentence per raisedAgainst polarity of what a ruling does. Resolved disputes drop to quiet history rows with the admin's note."
+        >
+          <Caption>Open, raised against a RESOLVED result — uphold refunds, reject lets it stand.</Caption>
+          <DisputePanel
+            disputes={[DEMO_DISPUTE_RESOLVED]}
+            poolPaise="4400000"
+            winningOutcomeLabel="Yes"
+            cta={
+              <Button size="touch" variant="destructive" asChild>
+                <a href="#">Rule on it →</a>
+              </Button>
+            }
+          />
+
+          <Caption>Open, raised against a creator VOID — uphold reverses the call-off, reject confirms it. No winner was called, so the copy falls back to “the called result”.</Caption>
+          <DisputePanel
+            disputes={[DEMO_DISPUTE_VOID]}
+            poolPaise="1150000"
+            winningOutcomeLabel={null}
+            cta={<p className="font-sans text-xs text-chalk-dim">Someone other than you settles this one.</p>}
+          />
+
+          <Caption>Resolved — upheld, then rejected. Quieter, with the verdict and the admin’s reasoning.</Caption>
+          <DisputePanel disputes={[DEMO_DISPUTE_UPHELD]} poolPaise="4400000" winningOutcomeLabel="Yes" />
+          <DisputePanel disputes={[DEMO_DISPUTE_REJECTED]} poolPaise="2400000" winningOutcomeLabel="Arsenal" />
+        </Section>
+
+        {/* ------------------------------------------------------------------ */}
+        <Section
+          title="Consequence copy"
+          note="The four-cell table from docs/API.md, in one tested place (lib/dispute-consequences.ts). The raise screen and both queue dialogs render these exact words, so a bettor and an admin read the same thing."
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            {(["RESOLVED", "VOID"] as const).map((against) => {
+              const c = disputeConsequences(against, against === "RESOLVED" ? "Arsenal" : "the called result");
+              return (
+                <Panel key={against}>
+                  <Eyebrow>raisedAgainst: {against}</Eyebrow>
+                  <p className="font-sans text-xs leading-relaxed text-chalk">
+                    <span className="font-medium text-moss">{c.uphold.label}: </span>
+                    {c.uphold.body}
+                  </p>
+                  <p className="font-sans text-xs leading-relaxed text-chalk">
+                    <span className="font-medium text-sindoor">{c.reject.label}: </span>
+                    {c.reject.body}
+                  </p>
+                </Panel>
+              );
+            })}
+          </div>
+        </Section>
+
+        {/* ------------------------------------------------------------------ */}
+        <Section
+          title="Creator reputation"
+          note="One line next to a creator's name — the only enforcement the app has. Non-blocking: it fetches on its own and renders nothing on loading or error, so it never delays or breaks a screen. Clean is quiet; money owed goes ember; a dispute upheld goes sindoor. (These fetch live from the mock by user id.)"
+        >
+          <Panel>
+            <Eyebrow>Spotless — Dave, 14/14</Eyebrow>
+            <CreatorRep slug="euros-2028" userId="clx0user0001" />
+          </Panel>
+          <Panel>
+            <Eyebrow>Slow — settles, but takes about a week</Eyebrow>
+            <CreatorRep slug="euros-2028" userId="clx0user0002" />
+          </Panel>
+          <Panel>
+            <Eyebrow>Ember — a payout still owed</Eyebrow>
+            <CreatorRep slug="euros-2028" userId="clx0user0003" />
+          </Panel>
+          <Panel>
+            <Eyebrow>Sindoor — a dispute upheld against them</Eyebrow>
+            <CreatorRep slug="euros-2028" userId="clx0user0005" />
+          </Panel>
+          <Panel>
+            <Eyebrow>New — no track record</Eyebrow>
+            <CreatorRep slug="euros-2028" userId="clx0user0009" />
+          </Panel>
+        </Section>
+
+        {/* ------------------------------------------------------------------ */}
+        <Section
+          title="Leaderboard"
+          note="Settled-only P&L. The one brass figure on the screen is the leader's net on the podium; the ladder's nets are moss (up) / sindoor (down), and the callouts match. Everything final — no chalk, no dashes."
+        >
+          <PodiumCard row={LB_PODIUM} roomSlug="euros-2028" />
+
+          <Panel>
+            <Eyebrow>Ladder — up, down, and “you”</Eyebrow>
+            <div className="flex w-full flex-col divide-y divide-rule">
+              <LeaderRow row={LB_UP} />
+              <LeaderRow row={LB_YOU} isYou />
+              <LeaderRow row={LB_DOWN} />
+            </div>
+          </Panel>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <CalloutCard kind="biggestWin" row={LB_PODIUM} roomSlug="euros-2028" />
+            <CalloutCard kind="worstCall" row={LB_DOWN} roomSlug="euros-2028" />
+          </div>
+
+          <Caption>Empty — nothing has settled yet.</Caption>
+          <EmptyState
+            title="Nothing settled yet"
+            body="The ledger starts when the first pot pays out. Get a bet over the line and this fills up."
+          />
         </Section>
 
         {/* ------------------------------------------------------------------ */}

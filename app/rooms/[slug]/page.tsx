@@ -3,7 +3,7 @@
 import { Suspense, use } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Users } from "lucide-react";
+import { Trophy, Users } from "lucide-react";
 import { Countdown } from "@/components/countdown";
 import { Money } from "@/components/money";
 import { Figure } from "@/components/provisional";
@@ -38,7 +38,9 @@ export default function RoomPage({ params }: { params: Promise<{ slug: string }>
 }
 
 function Room({ slug }: { slug: string }) {
-  const scenario = asScenario(useSearchParams().get("mock"));
+  const rawMock = useSearchParams().get("mock");
+  const scenario = asScenario(rawMock);
+  const mockQuery = rawMock ? `?mock=${rawMock}` : "";
 
   const { state: room, retry: retryRoom } = useAsync(() => getRoom(slug, scenario), `room:${slug}:${scenario}`);
   const { state: bets, retry: retryBets } = useAsync(() => listBets(slug, scenario), `bets:${slug}:${scenario}`);
@@ -81,12 +83,20 @@ function Room({ slug }: { slug: string }) {
               </div>
             </div>
 
-            <Button asChild size="touch" variant="outline">
-              <Link href={`/rooms/${slug}/members`}>
-                <Users aria-hidden="true" />
-                People
-              </Link>
-            </Button>
+            <div className="flex shrink-0 flex-col gap-2">
+              <Button asChild size="touch" variant="outline">
+                <Link href={`/rooms/${slug}/members`}>
+                  <Users aria-hidden="true" />
+                  People
+                </Link>
+              </Button>
+              <Button asChild size="touch" variant="outline">
+                <Link href={`/rooms/${slug}/leaderboard${mockQuery}`}>
+                  <Trophy aria-hidden="true" />
+                  Leaderboard
+                </Link>
+              </Button>
+            </div>
           </div>
 
           {/* Admin-only, and 0 for everyone else by contract — so this can key off
@@ -94,7 +104,7 @@ function Room({ slug }: { slug: string }) {
               impossible to walk past. */}
           {room.data.openDisputeCount > 0 && (
             <Link
-              href={`/rooms/${slug}/disputes`}
+              href={`/rooms/${slug}/disputes${mockQuery}`}
               className="flex items-center justify-between gap-2 rounded-md border border-sindoor/40 bg-sindoor/[0.06] px-3 py-2 hover:bg-sindoor/10"
             >
               <span className="font-sans text-sm text-bone">

@@ -213,6 +213,7 @@ function PlaceForm({
           contribution={payResult.contribution}
           position={payResult.position}
           backHref={backHref}
+          scenario={scenario === "closing" || scenario === "locking" ? "ok" : scenario}
           onPlaceMore={() => {
             setPhase("compose");
             setPayResult(null);
